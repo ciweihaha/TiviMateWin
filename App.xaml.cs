@@ -51,6 +51,9 @@ public partial class App : Application
             // 该处理无法设置 Handled，保持原行为，只做日志脱敏。
             AppLog.Error($"unhandled domain exception: {AppConfig.RedactUrlsInText(args.ExceptionObject?.ToString() ?? "")}");
         };
+        // v1.4.43：关机/注销导致的退出单独记一行，与主窗口的关闭来源日志互证。
+        SessionEnding += (_, args) =>
+            AppLog.Info($"session ending: {args.ReasonSessionEnding}");
 
         if (e.Args.Length > 0)
         {

@@ -81,6 +81,8 @@ public partial class MainWindow : Window
     private DateTime _lastClickDedupeUtc = DateTime.MinValue;
     private Point _lastClickDedupePoint;
     private DateTime _lastFullscreenToggleUtc = DateTime.MinValue; // 上一次切换全屏：300ms 内忽略按下，防止双击“退出全屏”按钮后第二下又切回来
+    private string _closeSource = CloseSource.Unknown; // v1.4.43：关闭来源（只记日志，见 CloseSource）
+    private HwndSource? _closeSourceHook;              // 主窗口消息钩子：只观察关闭相关消息
 
     // 线程消息层双击识别用的 Win32 API（本仓第一处 P/Invoke）
     [DllImport("user32.dll")]
@@ -405,6 +407,24 @@ public partial class MainWindow : Window
         InstallMouseHook(); // 底层鼠标钩子：视频区双击/小窗视频区拖动（见 OnLowLevelMouse）
     }
 
+    /// <summary>挂主窗口消息钩子记录关闭来源（v1.4.43）：笔记本三次干净退出日志只有 exit，
+    /// 分不清关闭请求从哪来；钩子只观察 SC_CLOSE/WM_CLOSE/关机消息，永不拦截。</summary>
+    private void InstallCloseSourceHook()
+    {
+        try
+        {
+            _closeSourceHook = PresentationSource.FromVisual(this) as HwndSource;
+            _closeSourceHook?.AddHook(MainWndProc);
+        }
+        catch (Exception ex) { AppLog.Error($"install close-source hook failed: {ex.Message}"); }
+    }
+
+    private IntPtr MainWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        _closeSource = CloseSource.FromMessage(msg, wParam.ToInt64(), _closeSource);
+        return IntPtr.Zero;
+    }
+
     private void OnWindowActivated(object? sender, EventArgs e)
     {
         ReturnFocusToList();
@@ -701,6 +721,7 @@ public partial class MainWindow : Window
     {
         Title = AppTitleBase;   // v1.4.35：标题栏显示版本号
         AppLog.Info($"start v{System.Reflection.Assembly.GetExecutingAssembly().GetName().Version}");
+        InstallCloseSourceHook(); // v1.4.43：记关闭来源（只观察，不拦截；Loaded 时 HWND 已建）
         _config = AppConfig.Load();
         ApplyTheme(_config.Theme);      // L11：启动时加载保存的主题（带缺失容错，见 ApplyTheme）
         RestoreWindowPlacement();   // V1.4：恢复上次窗口位置/尺寸（边界校验通过才应用）
@@ -3476,6 +3497,7 @@ public partial class MainWindow : Window
         catch (Exception ex) { AppLog.Error($"restart after hw fallback failed: {ex.Message}"); }
         if (restarted)
         {
+            _closeSource = CloseSource.HardwareDecodeFallback;
             Application.Current.Shutdown();
         }
         else
@@ -3736,7 +3758,8 @@ public partial class MainWindow : Window
         // 但读盘失败待确认时跳过——Save 会弹确认框挡住退出，且用默认配置覆盖好文件
         // 正是待确认要防的事；跳过本次保存，配置以本次会话前的落盘为准。
         if (!AppConfig.ReadFailurePending) _config.Save();
-        AppLog.Info("exit");
+        AppLog.Info($"exit (close source: {_closeSource})");
+        try { _closeSourceHook?.RemoveHook(MainWndProc); } catch { }
     }
 
     /// <summary>
