@@ -40,4 +40,62 @@ public class PlaybackHotkeysTests
         Assert.False(PlaybackHotkeys.TogglePaused(PlaybackHotkeys.TogglePaused(false)));
         Assert.True(PlaybackHotkeys.TogglePaused(PlaybackHotkeys.TogglePaused(true)));
     }
+
+    // ---- 回车语义（v1.4.44）：已在播不重播，暂停只恢复，已停/出错可重试 ----
+
+    [Fact]
+    public void Enter_OtherChannel_Plays()
+    {
+        Assert.Equal(PlaybackHotkeys.EnterAction.Play,
+            PlaybackHotkeys.DecideEnter(selectionIsCurrent: false, isPaused: false, isPlayingOrBuffering: true));
+        Assert.Equal(PlaybackHotkeys.EnterAction.Play,
+            PlaybackHotkeys.DecideEnter(selectionIsCurrent: false, isPaused: true, isPlayingOrBuffering: false));
+    }
+
+    [Fact]
+    public void Enter_CurrentPlaying_DoesNothing()
+    {
+        // 选中台就是当前台且正在播/缓冲：回车不拆流重连（v1.4.43 实测会多播一次）。
+        Assert.Equal(PlaybackHotkeys.EnterAction.None,
+            PlaybackHotkeys.DecideEnter(selectionIsCurrent: true, isPaused: false, isPlayingOrBuffering: true));
+    }
+
+    [Fact]
+    public void Enter_CurrentPaused_Resumes()
+    {
+        Assert.Equal(PlaybackHotkeys.EnterAction.Resume,
+            PlaybackHotkeys.DecideEnter(selectionIsCurrent: true, isPaused: true, isPlayingOrBuffering: false));
+    }
+
+    [Fact]
+    public void Enter_CurrentStoppedOrError_Retries()
+    {
+        // 当前台已停/出错（非暂停、非播放/缓冲）：回车仍可重试，不堵死手动恢复。
+        Assert.Equal(PlaybackHotkeys.EnterAction.Play,
+            PlaybackHotkeys.DecideEnter(selectionIsCurrent: true, isPaused: false, isPlayingOrBuffering: false));
+    }
+
+    // ---- 选中同步（v1.4.44）：换台才同步，同台重连与列表外台不同步 ----
+
+    [Fact]
+    public void SyncSelection_ChannelChangedInView_Syncs()
+    {
+        Assert.True(PlaybackHotkeys.ShouldSyncSelectionToPlaying("http://a/1.m3u8", "http://a/2.m3u8", newItemInView: true));
+        // 首次播放（无上一台）也同步。
+        Assert.True(PlaybackHotkeys.ShouldSyncSelectionToPlaying(null, "http://a/1.m3u8", newItemInView: true));
+    }
+
+    [Fact]
+    public void SyncSelection_SameChannelReconnect_DoesNotSync()
+    {
+        Assert.False(PlaybackHotkeys.ShouldSyncSelectionToPlaying("http://a/1.m3u8", "http://a/1.m3u8", newItemInView: true));
+    }
+
+    [Fact]
+    public void SyncSelection_NotInView_DoesNotSync()
+    {
+        // 网盘文件等不在列表里的台：不同步，不清空列表选中。
+        Assert.False(PlaybackHotkeys.ShouldSyncSelectionToPlaying("http://a/1.m3u8", "http://a/2.m3u8", newItemInView: false));
+        Assert.False(PlaybackHotkeys.ShouldSyncSelectionToPlaying(null, "http://a/1.m3u8", newItemInView: false));
+    }
 }

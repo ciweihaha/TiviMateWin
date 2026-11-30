@@ -1266,6 +1266,7 @@ public partial class MainWindow : Window
         // v1.4.33：换台前记下是不是新台；只有真正切到别的台才把翻译手动强制清零恢复自动
         // （同台重播/看门狗重连不恢复，让用户在同一台上做的强制开/关保持）。
         var channelChanged = _current is null || !ReferenceEquals(_current, ch);
+        var previousUrl = _current?.Url;   // v1.4.44：选中同步判定用（换台才同步，见下方）
 
         _current = ch;
         _playSeq++;   // v1.4.15：新播放提交，代号递增，作废此前挂起的后台 Stop（2-2/2-3/2-4）
@@ -1358,6 +1359,18 @@ public partial class MainWindow : Window
 
         // V1.4：标记正在播放的频道（列表高亮）+ 标题栏同步频道名
         SetPlayingChannel(ch);
+        // v1.4.44：真正换台后把列表选中同步到在播台——备用线路自动切换等路径
+        // 不经选中就换台，选中停在旧台会与在播高亮不一致（回车还会重播旧台）；
+        // 同台重连/重试不同步，不打扰用户正在浏览的选中位置。判定见 PlaybackHotkeys。
+        if (_view != null)
+        {
+            var viewItem = _view.Cast<ChannelItem>().FirstOrDefault(c => c.Url == ch.Url);
+            if (PlaybackHotkeys.ShouldSyncSelectionToPlaying(previousUrl, ch.Url, viewItem != null))
+            {
+                ChannelList.SelectedItem = viewItem;
+                ChannelList.ScrollIntoView(viewItem);
+            }
+        }
         Title = AppTitleBase + " - " + ch.Name;
 
         // 应用用户设置的倍速与画面比例（MediaPlayer 级别，播放后生效）
@@ -1433,6 +1446,26 @@ public partial class MainWindow : Window
         }
         UpdatePauseOverlay();
         ShowOsd();
+    }
+
+    /// <summary>回车播选中台（v1.4.44）：选中台就是当前台且正在播时不重播（只弹信息条），
+    /// 暂停时只恢复播放，当前台已停/出错时重试；其余情况照常切台。判定见 PlaybackHotkeys.DecideEnter。</summary>
+    private void PlayOnEnter(ChannelItem ch)
+    {
+        var selectionIsCurrent = _current != null && _current.Url == ch.Url;
+        var playingOrBuffering = _cachedIsPlaying || _cachedPlayerState == VLCState.Buffering;
+        switch (PlaybackHotkeys.DecideEnter(selectionIsCurrent, _isPaused, playingOrBuffering))
+        {
+            case PlaybackHotkeys.EnterAction.Play:
+                _ = PlayAsync(ch);
+                break;
+            case PlaybackHotkeys.EnterAction.Resume:
+                TogglePlayPause();
+                break;
+            default:
+                ShowChannelOsd(ch);   // 已在播：只给信息条反馈，不拆流重连
+                break;
+        }
     }
 
     /// <summary>暂停提示显隐（v1.4.34）：只跟 _isPaused 走；停止/换台时 _isPaused=false 即藏。
@@ -3076,7 +3109,7 @@ public partial class MainWindow : Window
             if (target != null)
             {
                 SelectInList(target);
-                _ = PlayAsync(target);
+                PlayOnEnter(target);   // v1.4.44：与全局回车同语义（已在播不重播）
             }
             ChannelList.Focus();
             e.Handled = true;
@@ -3300,7 +3333,7 @@ public partial class MainWindow : Window
                 AdjustVolume(-5);
                 return true;
             case Key.Enter when ChannelList.SelectedItem is ChannelItem ch:
-                _ = PlayAsync(ch);
+                PlayOnEnter(ch);   // v1.4.44：已在播不重播，暂停只恢复（见 PlayOnEnter）
                 return true;
             case Key.Space when PlaybackHotkeys.ShouldTogglePauseOnSpace(
                 _player != null, Keyboard.FocusedElement is TextBox or MenuItem or ComboBox):
