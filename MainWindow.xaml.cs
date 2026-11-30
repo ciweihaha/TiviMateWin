@@ -1453,7 +1453,10 @@ public partial class MainWindow : Window
     private void PlayOnEnter(ChannelItem ch)
     {
         var selectionIsCurrent = _current != null && _current.Url == ch.Url;
-        var playingOrBuffering = _cachedIsPlaying || _cachedPlayerState == VLCState.Buffering;
+        // Opening（连接中）与 Buffering 同等对待：流还在建连时回车不拆了重连（v1.4.45，
+        // 云电脑实测 CCTV-5 连接中回车多播一次）；已停/出错才走重试。
+        var playingOrBuffering = _cachedIsPlaying || _cachedPlayerState == VLCState.Buffering
+            || _cachedPlayerState == VLCState.Opening;
         switch (PlaybackHotkeys.DecideEnter(selectionIsCurrent, _isPaused, playingOrBuffering))
         {
             case PlaybackHotkeys.EnterAction.Play:
