@@ -11,4 +11,10 @@ public static class StreamRecovery
     public const string CannotPlayText = "无法播放，请手动重进";
     public static bool IsFastFail(TimeSpan sincePlayStart) => sincePlayStart < TimeSpan.FromSeconds(FastFailSeconds);
     public static bool ShouldAutoSkip(int fastFailStreak, int autoSkipsDone) => fastFailStreak >= 3 && autoSkipsDone < MaxAutoSkips;
+
+    /// <summary>触顶日志是否该记（v1.4.46）：换了频道、或同频道上次记已超过 10 分钟才记。
+    /// 看门狗每 8 秒调一次、错误事件也可能连发，三条触顶路径（重连上限/看门狗/错误）
+    /// 共用这一条去重规则，各自维护自己的已记状态。</summary>
+    public static bool CappedLogDue(string? loggedUrl, DateTime loggedUtc, string url, DateTime now)
+        => loggedUrl != url || (now - loggedUtc).TotalMinutes > 10;
 }

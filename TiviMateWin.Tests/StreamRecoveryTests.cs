@@ -132,4 +132,35 @@ public class StreamRecoveryTests
         Assert.Null(r.SegmentStatus);
         Assert.NotNull(r.Error);
     }
+
+    // v1.4.46：触顶日志去重——看门狗每 8 秒调一次、错误事件可连发，
+    // 同频道 10 分钟内只记一条，换频道或过 10 分钟才再记。
+    [Fact]
+    public void CappedLogDue_FirstTime_Due()
+    {
+        var now = new DateTime(2026, 12, 2, 5, 0, 0, DateTimeKind.Utc);
+        Assert.True(StreamRecovery.CappedLogDue(null, DateTime.MinValue, "http://a.m3u8", now));
+    }
+
+    [Fact]
+    public void CappedLogDue_SameUrlWithin10Min_NotDue()
+    {
+        var now = new DateTime(2026, 12, 2, 5, 0, 0, DateTimeKind.Utc);
+        Assert.False(StreamRecovery.CappedLogDue("http://a.m3u8", now.AddMinutes(-1), "http://a.m3u8", now));
+        Assert.False(StreamRecovery.CappedLogDue("http://a.m3u8", now.AddMinutes(-10), "http://a.m3u8", now));
+    }
+
+    [Fact]
+    public void CappedLogDue_SameUrlAfter10Min_Due()
+    {
+        var now = new DateTime(2026, 12, 2, 5, 0, 0, DateTimeKind.Utc);
+        Assert.True(StreamRecovery.CappedLogDue("http://a.m3u8", now.AddMinutes(-11), "http://a.m3u8", now));
+    }
+
+    [Fact]
+    public void CappedLogDue_DifferentUrl_Due()
+    {
+        var now = new DateTime(2026, 12, 2, 5, 0, 0, DateTimeKind.Utc);
+        Assert.True(StreamRecovery.CappedLogDue("http://a.m3u8", now, "http://b.m3u8", now));
+    }
 }

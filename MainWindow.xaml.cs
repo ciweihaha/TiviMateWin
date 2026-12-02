@@ -201,6 +201,12 @@ public partial class MainWindow : Window
     // 触顶 ERROR 只记一次：同频道 10 分钟内不再重复记（看门狗每 8 秒调一次）。
     private string? _autoReconnectLimitLoggedUrl;
     private DateTime _autoReconnectLimitLoggedUtc = DateTime.MinValue;
+    // v1.4.46：看门狗/错误路径的触顶日志也走专用去重状态（同频道 10 分钟一条），
+    // 不再靠状态栏文字是否等于“无法播放”来去重——状态栏被别的路径改写就会重复刷。
+    private string? _stopCappedLoggedUrl;
+    private DateTime _stopCappedLoggedUtc = DateTime.MinValue;
+    private string? _errorCappedLoggedUrl;
+    private DateTime _errorCappedLoggedUtc = DateTime.MinValue;
     // 防重复重播：同一次失败可能同时触发 EndReached 与 EncounteredError，两条重连路径
     // 各调一次 PlayAsync；3 秒内同一 URL 只播一次，避免两个 Media 互相顶掉、秒断连锁。
     private DateTime _lastAutoPlayUtc = DateTime.MinValue;
@@ -3423,9 +3429,21 @@ public partial class MainWindow : Window
         if (_current is not { } ch) return;
         if (!IsLiveStream(ch.Url)) return;
         NoteFastFail(ch);
-        AppLog.Error($"live stream ended unexpectedly, reconnect: [{ch.Name}]");
-        PlayState.Text = "直播中断，自动重连…";
-        TryAutoReconnect(ch);
+        // v1.4.46：先拿到重连结果再写日志与状态——旧逻辑先写“自动重连…”再判触顶，
+        // 降频期内实际没重连，状态栏却一直撒谎到看门狗下一次纠正为止。
+        switch (TryAutoReconnect(ch))
+        {
+            case ReconnectOutcome.Queued:
+            case ReconnectOutcome.AlreadyPending:
+                AppLog.Error($"live stream ended unexpectedly, reconnect: [{ch.Name}]");
+                PlayState.Text = "直播中断，自动重连…";
+                break;
+            case ReconnectOutcome.Capped:
+                AppLog.Info($"live stream ended unexpectedly, reconnect skipped (capped): [{ch.Name}]");
+                PlayState.Text = StreamRecovery.CannotPlayText;
+                break;
+            // AutoSkipped / HardwareFallback：各自已记日志、已写状态，这里不再覆盖。
+        }
     }
 
     /// <summary>自动重连同一频道（v1.4.16）：EndReached / 意外停播共用；连续 5 次都没播起来
@@ -3436,13 +3454,19 @@ public partial class MainWindow : Window
     /// 看门狗会再试一次（直播流值得等它恢复，而不是永久黑屏）。
     /// v1.4.31：触顶后降频——5 分钟内不再重试、触顶 ERROR 只记一次；旧逻辑里看门狗
     /// 每 8 秒调一次就记一条 ERROR，60 秒冷却一到又重连 5 次，死源等于无限重试。</summary>
-    private bool TryAutoReconnect(ChannelItem ch)
+    /// <summary>自动重连结果（v1.4.46）：调用方据此写日志与状态，避免“已触顶却写自动重连中”、
+    /// “已跳台却写重连同台”这类措辞误导。Queued=已排延迟重连；AlreadyPending=已有一次在排；
+    /// AutoSkipped=已跳下一台；HardwareFallback=已切软解重启；Capped=触顶/降频期停手；
+    /// Refused=关闭中/暂停/小窗效果，不处理。</summary>
+    internal enum ReconnectOutcome { Queued, AlreadyPending, AutoSkipped, HardwareFallback, Capped, Refused }
+
+    private ReconnectOutcome TryAutoReconnect(ChannelItem ch)
     {
-        if (_closing || _isPaused || _pipEffectActive) return false;
-        if (_reconnectPending) return true;   // 已有一次延迟重连在排队，不重复排
+        if (_closing || _isPaused || _pipEffectActive) return ReconnectOutcome.Refused;
+        if (_reconnectPending) return ReconnectOutcome.AlreadyPending;   // 已有一次延迟重连在排队，不重复排
         // v1.4.31：触顶降频期内直接停手，不重试、不刷日志（看门狗每 8 秒调一次）。
         if (InReconnectBackoff(_autoReconnectCount, _autoReconnectCappedUntilUtc, DateTime.UtcNow))
-            return false;
+            return ReconnectOutcome.Capped;
         // 冷却重置：上次重连超过 60 秒，旧失败链清零
         if ((DateTime.UtcNow - _lastAutoReconnectUtc).TotalSeconds > 60)
             _autoReconnectCount = 0;
@@ -3450,7 +3474,7 @@ public partial class MainWindow : Window
         {
             // 硬解失败回退：连续 5 次都没播起来、且当前用的是硬件解码，
             // 很可能是硬解本身播不了这路流——自动切软解并重启（每会话一次）。
-            if (TryHardwareDecodeFallback()) return true;
+            if (TryHardwareDecodeFallback()) return ReconnectOutcome.HardwareFallback;
             // v1.4.36：秒断死流（分片 403 等）不再死磕同一台：触顶后自动跳下一台继续看
             // （每轮最多 2 次，见 ShouldAutoSkip）；再不行就明确停手显示“无法播放”。
             if (StreamRecovery.ShouldAutoSkip(_fastFailStreak, _autoSkipCount) && _filtered.Count > 1)
@@ -3461,7 +3485,7 @@ public partial class MainWindow : Window
                 _autoReconnectCount = 0;
                 _fastFailStreak = 0;
                 MoveChannel(1);
-                return true;
+                return ReconnectOutcome.AutoSkipped;
             }
             PlayState.Text = StreamRecovery.CannotPlayText;
             if (ReconnectLimitLogDue(_autoReconnectLimitLoggedUrl, _autoReconnectLimitLoggedUtc, ch.Url, DateTime.UtcNow))
@@ -3471,12 +3495,12 @@ public partial class MainWindow : Window
                 _autoReconnectLimitLoggedUtc = DateTime.UtcNow;
             }
             _autoReconnectCappedUntilUtc = DateTime.UtcNow.AddMinutes(5);
-            return false;
+            return ReconnectOutcome.Capped;
         }
         _lastAutoReconnectUtc = DateTime.UtcNow;
         _reconnectPending = true;
         _ = ReconnectAfterDelayAsync(ch);
-        return true;
+        return ReconnectOutcome.Queued;
     }
 
     /// <summary>触顶降频期判定（v1.4.31，纯逻辑，自测覆盖）：计数已超限且仍在
@@ -3487,7 +3511,7 @@ public partial class MainWindow : Window
     /// <summary>触顶 ERROR 是否该记（v1.4.31，纯逻辑，自测覆盖）：换了频道、或同频道
     /// 上次记已超过 10 分钟才记；看门狗每 8 秒调一次，旧逻辑每次都记一条 ERROR。</summary>
     internal static bool ReconnectLimitLogDue(string? loggedUrl, DateTime loggedUtc, string url, DateTime now)
-        => loggedUrl != url || (now - loggedUtc).TotalMinutes > 10;
+        => StreamRecovery.CappedLogDue(loggedUrl, loggedUtc, url, now);
 
     /// <summary>延迟重连：等 4 秒再重播同一直播频道。HLS 清单 3 秒一刷，4 秒足够轮换掉
     /// 刚失败的分片；立即重播只会重新下到同一批坏分片、秒断。等待期间用户换台或已恢复
@@ -3578,7 +3602,14 @@ public partial class MainWindow : Window
                 if (InReconnectBackoff(_autoReconnectCount, _autoReconnectCappedUntilUtc, DateTime.UtcNow))
                 {
                     PlayState.Text = StreamRecovery.CannotPlayText;
-                    AppLog.Error($"channel error, reconnect refused (capped): [{ch.Name}]");
+                    // v1.4.46：触顶 ERROR 同频道 10 分钟只记一次——旧逻辑每次错误事件都记一条
+                    // （只有 800ms 去重），降频期内错误事件稍密就刷屏。
+                    if (ReconnectLimitLogDue(_errorCappedLoggedUrl, _errorCappedLoggedUtc, ch.Url, DateTime.UtcNow))
+                    {
+                        AppLog.Error($"channel error, reconnect refused (capped): [{ch.Name}]");
+                        _errorCappedLoggedUrl = ch.Url;
+                        _errorCappedLoggedUtc = DateTime.UtcNow;
+                    }
                     return;
                 }
                 // v1.4.16：无备用时先重连同一频道——直播闪断常见，直接跳台是错误体验；
@@ -3662,15 +3693,28 @@ public partial class MainWindow : Window
                 _stopTicks = 0;
                 // v1.4.36：只有真正排上重连才显示“直播中断，自动重连…”；触顶/降频期排不上时
                 // 显示“无法播放”，不要让状态栏一直撒谎（22:39 事故：触顶后仍每 8 秒刷一次重连中）。
-                if (TryAutoReconnect(_current))
+                // v1.4.46：按重连结果分开写——已排队才记 reconnect（排队时已记过的不重复记），
+                // 已跳台/已切软解不再误记“重连同台”，触顶日志走专用去重（同频道 10 分钟一条），
+                // 不再靠状态栏文字去重（状态栏被别的路径改写就会每 8 秒刷一条）。
+                switch (TryAutoReconnect(_current))
                 {
-                    PlayState.Text = "直播中断，自动重连…";
-                    AppLog.Info($"unexpected stop detected, reconnect: [{_current.Name}]");
-                }
-                else if (PlayState.Text != StreamRecovery.CannotPlayText)
-                {
-                    PlayState.Text = StreamRecovery.CannotPlayText;
-                    AppLog.Info($"unexpected stop detected, reconnect skipped (capped): [{_current.Name}]");
+                    case ReconnectOutcome.Queued:
+                        PlayState.Text = "直播中断，自动重连…";
+                        AppLog.Info($"unexpected stop detected, reconnect: [{_current.Name}]");
+                        break;
+                    case ReconnectOutcome.AlreadyPending:
+                        PlayState.Text = "直播中断，自动重连…";
+                        break;
+                    case ReconnectOutcome.Capped:
+                        PlayState.Text = StreamRecovery.CannotPlayText;
+                        if (ReconnectLimitLogDue(_stopCappedLoggedUrl, _stopCappedLoggedUtc, _current.Url, DateTime.UtcNow))
+                        {
+                            AppLog.Info($"unexpected stop detected, reconnect skipped (capped): [{_current.Name}]");
+                            _stopCappedLoggedUrl = _current.Url;
+                            _stopCappedLoggedUtc = DateTime.UtcNow;
+                        }
+                        break;
+                    // AutoSkipped / HardwareFallback / Refused：各自已处理，不再写日志与状态。
                 }
             }
             return;
