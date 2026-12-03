@@ -21,26 +21,30 @@ public class LiveSubtitlePipelineTests
     public async Task EnqueueAndProcess_EmitsTranslatedSubtitle_InOrder()
     {
         var emitted = new List<LiveSubtitleLine>();
-        var done = new TaskCompletionSource();
         var pipeline = new LiveSubtitlePipeline(
             transcribe: (_, _) => Task.FromResult<string?>("hello world"),
             translate: (text, _) => Task.FromResult<string?>("你好世界"));
         pipeline.SubtitleReady += line =>
         {
-            lock (emitted)
-            {
-                emitted.Add(line);
-                if (emitted.Count == 3) done.TrySetResult();
-            }
+            lock (emitted) emitted.Add(line);
         };
         pipeline.Start();
-        // Start() 返回时两级循环已经挂在队列上等数据（见 LiveSubtitlePipeline.Start
-        // 注释），直接入队 3 窗不会丢；以前这里等 200ms 赌调度，负载大时仍不够，
-        // CI tag 构建 44444026283 与 44847217845 都是期望 3 条实得 2 条。
-        pipeline.EnqueueWindow(LoudWindow());
-        pipeline.EnqueueWindow(LoudWindow());
-        pipeline.EnqueueWindow(LoudWindow());
-        await Task.WhenAny(done.Task, Task.Delay(5000));
+        // v1.4.47：逐窗入队、等上一条字幕出了再送下一窗。旧写法同步连塞 3 窗，
+        // 但听写队列容量只有 2 且满时丢最旧（直播追新不追旧的设计）：慢机器上
+        // 读取循环还没被调度，3 窗已塞满，第 1 窗按设计被丢，实得 2 条挂掉
+        // （CI 44444026283、44847217845 与本机沙箱都复现过）。本测试验的是
+        // 顺序与内容，突发丢窗另有 Pipeline_TranslateQueueFull 覆盖。
+        for (var i = 1; i <= 3; i++)
+        {
+            pipeline.EnqueueWindow(LoudWindow());
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (true)
+            {
+                lock (emitted) { if (emitted.Count >= i) break; }
+                if (DateTime.UtcNow > deadline) break;
+                await Task.Delay(10);
+            }
+        }
         pipeline.Stop();
         Assert.Equal(3, emitted.Count);
         Assert.All(emitted, line =>

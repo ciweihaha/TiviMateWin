@@ -75,6 +75,26 @@ public class PlaybackHotkeysTests
             PlaybackHotkeys.DecideEnter(selectionIsCurrent: true, isPaused: false, isPlayingOrBuffering: false));
     }
 
+    // ---- 鼠标播台（v1.4.47）：双击/搜索单击与回车共用 DecideEnter 判定 ----
+
+    [Fact]
+    public void MousePlay_CurrentPlaying_DoesNotRestart()
+    {
+        // 双击/搜索单击正在播的台：不拆流重连（旧鼠标路径无条件 PlayAsync 会重播）。
+        Assert.Equal(PlaybackHotkeys.EnterAction.None,
+            PlaybackHotkeys.DecideEnter(selectionIsCurrent: true, isPaused: false, isPlayingOrBuffering: true));
+    }
+
+    [Fact]
+    public void MousePlay_CurrentPausedOrStopped_ResumesOrRetries()
+    {
+        // 暂停时鼠标点当前台只恢复；已停/出错时仍可重试，不堵死手动恢复。
+        Assert.Equal(PlaybackHotkeys.EnterAction.Resume,
+            PlaybackHotkeys.DecideEnter(selectionIsCurrent: true, isPaused: true, isPlayingOrBuffering: false));
+        Assert.Equal(PlaybackHotkeys.EnterAction.Play,
+            PlaybackHotkeys.DecideEnter(selectionIsCurrent: true, isPaused: false, isPlayingOrBuffering: false));
+    }
+
     // ---- 选中同步（v1.4.44）：换台才同步，同台重连与列表外台不同步 ----
 
     [Fact]

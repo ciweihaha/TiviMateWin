@@ -1455,7 +1455,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>回车播选中台（v1.4.44）：选中台就是当前台且正在播时不重播（只弹信息条），
-    /// 暂停时只恢复播放，当前台已停/出错时重试；其余情况照常切台。判定见 PlaybackHotkeys.DecideEnter。</summary>
+    /// 暂停时只恢复播放，当前台已停/出错时重试；其余情况照常切台。判定见 PlaybackHotkeys.DecideEnter。
+    /// v1.4.47 起鼠标双击与搜索单击也走这里，鼠标与回车语义一致。</summary>
     private void PlayOnEnter(ChannelItem ch)
     {
         var selectionIsCurrent = _current != null && _current.Url == ch.Url;
@@ -3130,9 +3131,21 @@ public partial class MainWindow : Window
         if (!_suppressEvents) ApplyFilter();
     }
 
+    /// <summary>鼠标点中的频道（v1.4.47）：与右键菜单同款 ContainerFromElement 命中判定，
+    /// 点在列表空白处返回 null。旧双击/搜索单击直接播 SelectedItem，
+    /// 点空白也会把选中台重播一遍。</summary>
+    private ChannelItem? ClickedChannel(MouseButtonEventArgs e)
+    {
+        var hit = e.OriginalSource as DependencyObject;
+        var item = hit != null ? ItemsControl.ContainerFromElement(ChannelList, hit) as ListBoxItem : null;
+        return item?.Content as ChannelItem;
+    }
+
     private void ChannelList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (ChannelList.SelectedItem is ChannelItem ch) _ = PlayAsync(ch);
+        // v1.4.47：与回车同语义（已在播不重播、暂停只恢复、已停可重试，见 PlayOnEnter）；
+        // 旧代码无条件 PlayAsync，双击正在播的台会拆流重连。
+        if (ClickedChannel(e) is ChannelItem ch) PlayOnEnter(ch);
     }
 
     /// <summary>搜索结果单击即播（v1.4.33）：搜出结果后点一下就切台，不用再双击。
@@ -3150,7 +3163,9 @@ public partial class MainWindow : Window
                 cur = VisualTreeHelper.GetParent(cur);
             }
         }
-        if (ChannelList.SelectedItem is ChannelItem ch) _ = PlayAsync(ch);
+        // v1.4.47：只播点中的那一项且与回车同语义（已在播不重播）；
+        // 旧代码播 SelectedItem，点空白会误播选中台、点正在播的台会拆流重连。
+        if (ClickedChannel(e) is ChannelItem ch) PlayOnEnter(ch);
     }
 
     /// <summary>列表右键菜单（v1.4.33 修复，用户 11:20 报点右键没反应）：右键先把光标下的项选为当前项
