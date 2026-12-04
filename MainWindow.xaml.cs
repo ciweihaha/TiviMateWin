@@ -207,6 +207,10 @@ public partial class MainWindow : Window
     private DateTime _stopCappedLoggedUtc = DateTime.MinValue;
     private string? _errorCappedLoggedUrl;
     private DateTime _errorCappedLoggedUtc = DateTime.MinValue;
+    // v1.4.48：EndReached 路径的触顶日志同样走专用去重状态（同频道 10 分钟一条）——
+    // 此前四条触顶日志里只有这一条每次 EndReached 都记，与 v1.4.46 的去重口径不一致。
+    private string? _endCappedLoggedUrl;
+    private DateTime _endCappedLoggedUtc = DateTime.MinValue;
     // 防重复重播：同一次失败可能同时触发 EndReached 与 EncounteredError，两条重连路径
     // 各调一次 PlayAsync；3 秒内同一 URL 只播一次，避免两个 Media 互相顶掉、秒断连锁。
     private DateTime _lastAutoPlayUtc = DateTime.MinValue;
@@ -3449,12 +3453,23 @@ public partial class MainWindow : Window
         switch (TryAutoReconnect(ch))
         {
             case ReconnectOutcome.Queued:
-            case ReconnectOutcome.AlreadyPending:
                 AppLog.Error($"live stream ended unexpectedly, reconnect: [{ch.Name}]");
                 PlayState.Text = "直播中断，自动重连…";
                 break;
+            case ReconnectOutcome.AlreadyPending:
+                // v1.4.48：已有一次重连在排队，本次没有新排——只写状态、不再重复记
+                // 一条 reconnect ERROR（排队那次已经记过），与看门狗路径口径一致。
+                PlayState.Text = "直播中断，自动重连…";
+                break;
             case ReconnectOutcome.Capped:
-                AppLog.Info($"live stream ended unexpectedly, reconnect skipped (capped): [{ch.Name}]");
+                // v1.4.48：触顶日志同频道 10 分钟只记一次（专用去重状态），
+                // 与其余三条触顶路径（重连上限/看门狗/错误）同一口径。
+                if (ReconnectLimitLogDue(_endCappedLoggedUrl, _endCappedLoggedUtc, ch.Url, DateTime.UtcNow))
+                {
+                    AppLog.Info($"live stream ended unexpectedly, reconnect skipped (capped): [{ch.Name}]");
+                    _endCappedLoggedUrl = ch.Url;
+                    _endCappedLoggedUtc = DateTime.UtcNow;
+                }
                 PlayState.Text = StreamRecovery.CannotPlayText;
                 break;
             // AutoSkipped / HardwareFallback：各自已记日志、已写状态，这里不再覆盖。

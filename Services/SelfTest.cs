@@ -155,6 +155,12 @@ public static class SelfTest
             var epgNoChan = EpgParser.Parse(epgXml, out var epgNoChanNames);
             lines.Add(epgNoChan.Count == 1 && epgNoChanNames.Count == 0
                 ? "PASS EPG解析-无channel元素兼容旧行为" : "FAIL EPG解析-无channel元素兼容旧行为");
+            // v1.4.48：programme 的 channel 属性带首尾空白时须与 <channel id> 同口径
+            // Trim——旧实现只 Trim id 侧，带空白的 channel 存进带空白的键，
+            // tvg-id 查找永远查不到，节目单静默丢失。
+            var epgPadded = EpgParser.Parse("<tv><programme start=\"20260101120000 +0800\" stop=\"20260101130000 +0800\" channel=\" cctv1 \"><title>新闻联播</title></programme></tv>");
+            lines.Add(epgPadded.TryGetValue("cctv1", out var epgPadList) && epgPadList.Count == 1 && epgPadList[0].Title == "新闻联播"
+                ? "PASS EPG解析-channel空白归一" : "FAIL EPG解析-channel空白归一");
 
             // --- EPG 查询回退（深查第 4 轮 R4-A；纯逻辑） ---
             // GetPrograms 旧实现在 tvg-id 为空时直接返回空，第 3 轮建的名称回退索引

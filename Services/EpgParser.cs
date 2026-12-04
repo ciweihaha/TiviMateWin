@@ -61,7 +61,11 @@ public static class EpgParser
                 using var subtree = reader.ReadSubtree();
                 var el = (XElement)XElement.Load(subtree);
 
-                var channelId = (string?)el.Attribute("channel") ?? "";
+                // v1.4.48：programme 的 channel 属性与 <channel id> 同口径 Trim——
+                // id 侧一直 Trim、programme 侧没 Trim 时，带首尾空白的 channel
+                //（如 channel=" cctv1 "）存进带空白的键，tvg-id 查找（M3uParser
+                // 已 Trim）永远查不到，节目单静默丢失。
+                var channelId = ((string?)el.Attribute("channel"))?.Trim() ?? "";
                 if (channelId.Length == 0) continue;
 
                 var startStr = (string?)el.Attribute("start") ?? "";
