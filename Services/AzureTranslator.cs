@@ -51,10 +51,17 @@ public sealed class AzureTranslator : IFreeApiTranslator
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Array || root.GetArrayLength() == 0) return null;
             var first = root[0];
+            // v1.4.49：TryGetProperty 只对 Object 可用、GetString 只对 String 可用，
+            // 形状对不上的响应（如 ["x"]、text 为数字）旧实现直接抛
+            // InvalidOperationException（只 catch 了 JsonException），与
+            // “一律返回 null”的约定不符；先判 ValueKind 再取字段。
+            if (first.ValueKind != JsonValueKind.Object) return null;
             if (!first.TryGetProperty("translations", out var translations) ||
                 translations.ValueKind != JsonValueKind.Array || translations.GetArrayLength() == 0)
                 return null;
-            if (!translations[0].TryGetProperty("text", out var text)) return null;
+            var item = translations[0];
+            if (item.ValueKind != JsonValueKind.Object) return null;
+            if (!item.TryGetProperty("text", out var text) || text.ValueKind != JsonValueKind.String) return null;
             var translated = text.GetString();
             return string.IsNullOrWhiteSpace(translated) ? null : translated.Trim();
         }

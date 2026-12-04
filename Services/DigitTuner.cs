@@ -29,33 +29,44 @@ public static class DigitTuner
     /// <summary>是否存在以当前输入为前缀的更大号码（如输入 "1" 时存在 ≥10 号）。
     /// 存在则不能立即提交（用户可能还想输入下一位），须等待超时。
     /// 深查第 1 轮：旧实现用 (n+1)*10 作下界，输入 "12" 时下界 130，
-    /// 把已存在的 125 漏掉，误判为可立即提交。现改为字符串前缀判定：
-    /// 号码文本以 buf 开头且位数更多，即为更长号码。</summary>
+    /// 把已存在的 125 漏掉，误判为可立即提交。改为字符串前缀判定：
+    /// 号码文本以输入开头且位数更多，即为更长号码。
+    /// v1.4.49：前缀判定改用规范化数字文本（去掉前导零）——Match 按数值匹配，
+    /// 输入 "01" 命中 1 号，但旧判定拿 "01" 做字符串前缀，10–19 号文本都不以
+    /// "01" 开头，误判无更长号码而立即提交到 1 号，用户再按一位想去 12 号已晚；
+    /// "05" 同理会抢先提交到 5 号。规范化后 "01" 按 "1" 判，与 Match 口径一致。</summary>
     public static bool HasLongerNumber(IEnumerable<ChannelItem> list, string buf)
     {
-        if (buf.Length == 0 || !int.TryParse(buf, out _)) return false;
-        return list.Any(c => c.Number.ToString().StartsWith(buf, StringComparison.Ordinal)
-            && c.Number.ToString().Length > buf.Length);
+        if (buf.Length == 0 || !int.TryParse(buf, out var n)) return false;
+        var prefix = n.ToString();
+        return list.Any(c =>
+        {
+            var s = c.Number.ToString();
+            return s.Length > prefix.Length && s.StartsWith(prefix, StringComparison.Ordinal);
+        });
     }
 
     /// <summary>是否可立即提交（存在精确匹配且不存在更长号码）。
     /// P2：单次扫描同时算出精确匹配与更长前缀，旧实现 Match + HasLongerNumber
-    /// 各扫一遍、HasLongerNumber 内每个号码还 ToString 两次。</summary>
+    /// 各扫一遍、HasLongerNumber 内每个号码还 ToString 两次。
+    /// v1.4.49：更长判定与 HasLongerNumber 同口径用规范化文本，前导零输入
+    ///（"01"/"05"）不再抢先提交。</summary>
     public static bool ShouldCommit(IEnumerable<ChannelItem> list, string buf)
     {
         if (buf.Length == 0 || !int.TryParse(buf, out var n)) return false;
+        var prefix = n.ToString();
         var exact = false;
         foreach (var c in list)
         {
             if (c.Number == n)
             {
-                // 与 n 相等的号码不可能更长（其文本长度 <= buf 长度，见 HasLongerNumber 的前缀判定）
+                // 与 n 相等的号码文本即规范化文本本身，不可能更长
                 exact = true;
             }
             else
             {
                 var s = c.Number.ToString();
-                if (s.Length > buf.Length && s.StartsWith(buf, StringComparison.Ordinal)) return false;
+                if (s.Length > prefix.Length && s.StartsWith(prefix, StringComparison.Ordinal)) return false;
             }
         }
         return exact;

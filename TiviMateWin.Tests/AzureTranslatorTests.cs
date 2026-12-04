@@ -64,6 +64,11 @@ public class AzureTranslatorTests
     [InlineData("[{\"translations\":[]}]")]
     [InlineData("[{\"translations\":[{}]}]")]
     [InlineData("[{\"translations\":[{\"text\":\"   \"}]}]")]
+    // v1.4.49：形状对不上的响应（元素不是对象、text 不是字符串）旧实现抛
+    // InvalidOperationException 而非返回 null。
+    [InlineData("[\"x\"]")]
+    [InlineData("[{\"translations\":[\"x\"]}]")]
+    [InlineData("[{\"translations\":[{\"text\":123}]}]")]
     [InlineData("not json")]
     public void ParseTranslatedText_Failure_ReturnsNull(string json)
     {

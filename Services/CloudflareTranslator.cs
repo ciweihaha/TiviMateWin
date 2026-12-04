@@ -60,10 +60,16 @@ public sealed class CloudflareTranslator : IFreeApiTranslator
         {
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
-            if (!root.TryGetProperty("success", out var success) || !success.GetBoolean())
+            // v1.4.49：与 Azure 侧同口径先判 ValueKind——根不是 Object 时
+            // TryGetProperty 抛错、success 不是布尔时 GetBoolean 抛错、
+            // translated_text 不是字符串时 GetString 抛错，旧实现只 catch
+            // JsonException，形状对不上的响应会把异常抛给调用方记 ERROR，
+            // 与“一律返回 null”的约定不符。
+            if (root.ValueKind != JsonValueKind.Object) return null;
+            if (!root.TryGetProperty("success", out var success) || success.ValueKind != JsonValueKind.True)
                 return null;
-            if (!root.TryGetProperty("result", out var result)) return null;
-            if (!result.TryGetProperty("translated_text", out var text)) return null;
+            if (!root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object) return null;
+            if (!result.TryGetProperty("translated_text", out var text) || text.ValueKind != JsonValueKind.String) return null;
             var translated = text.GetString();
             return string.IsNullOrWhiteSpace(translated) ? null : translated.Trim();
         }

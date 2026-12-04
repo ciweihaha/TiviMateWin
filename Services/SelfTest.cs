@@ -73,6 +73,10 @@ public static class SelfTest
             var noComma = M3uParser.Parse("#EXTM3U\n#EXTINF:-1 tvg-id=\"cctv1\" tvg-name=\"CCTV-1\" group-title=\"央视\"\nhttp://c.m3u8");
             lines.Add(noComma.Count == 1 && noComma[0].Name == "CCTV-1" && noComma[0].Group == "央视" && noComma[0].TvgId == "cctv1"
                 ? "PASS M3U解析-无逗号仍取属性" : "FAIL M3U解析-无逗号仍取属性");
+            // v1.4.49：tvg-logo 与 group/tvg-id 同口径 Trim，带空白的台标地址不原样存入。
+            var logoTrim = M3uParser.Parse("#EXTM3U\n#EXTINF:-1 tvg-logo=\" http://x.com/logo.png \",CCTV-1\nhttp://c.m3u8");
+            lines.Add(logoTrim.Count == 1 && logoTrim[0].Logo == "http://x.com/logo.png"
+                ? "PASS M3U解析-logo空白归一" : "FAIL M3U解析-logo空白归一");
 
             // --- EPG XMLTV 解析 ---
             var epgXml = """
@@ -463,6 +467,10 @@ public static class SelfTest
                 ? "PASS 数字匹配-更长号码判定" : "FAIL 数字匹配-更长号码判定");
             lines.Add(!DigitTuner.ShouldCommit(digitList, "1") && !DigitTuner.ShouldCommit(digitList, "12") && DigitTuner.ShouldCommit(digitList, "125") && !DigitTuner.ShouldCommit(digitList, "5")
                 ? "PASS 数字匹配-立即提交判定" : "FAIL 数字匹配-立即提交判定");
+            // v1.4.49：前导零输入按数值判更长号码——"01" 还能接出 12/125，
+            // 旧字符串前缀判定误判无更长号码而抢先提交到 1 号。
+            lines.Add(DigitTuner.HasLongerNumber(digitList, "01") && !DigitTuner.ShouldCommit(digitList, "01") && DigitTuner.ShouldCommit(digitList, "0125")
+                ? "PASS 数字匹配-前导零不抢先提交" : "FAIL 数字匹配-前导零不抢先提交");
 
             // --- 窗口位置校验（V1.4，基于当前虚拟桌面相对坐标，单屏/多屏均可断言） ---
             var vl = SystemParameters.VirtualScreenLeft;

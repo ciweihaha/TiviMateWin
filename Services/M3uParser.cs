@@ -58,7 +58,10 @@ public static class M3uParser
                 foreach (Match am in AttrRx.Matches(attrs))
                 {
                     if (!hasGroup && am.Groups["g"].Success) { pendingGroup = am.Groups["g"].Value.Trim(); hasGroup = true; }
-                    else if (!hasLogo && am.Groups["l"].Success) { pendingLogo = am.Groups["l"].Value; hasLogo = true; }
+                    // v1.4.49：tvg-logo 与 group/tvg-id/名称同口径 Trim——此前唯独 logo
+                    // 不 Trim，属性值带首尾空白（tvg-logo=" http://… "）时地址原样存入，
+                    // LogoService 拿带空白的地址请求与建缓存键，台标静默加载失败。
+                    else if (!hasLogo && am.Groups["l"].Success) { pendingLogo = am.Groups["l"].Value.Trim(); hasLogo = true; }
                     else if (!hasTvgId && am.Groups["i"].Success) { pendingTvgId = am.Groups["i"].Value.Trim(); hasTvgId = true; }
                     else if (am.Groups["n"].Success && string.IsNullOrEmpty(pendingName))
                         pendingName = am.Groups["n"].Value.Trim();

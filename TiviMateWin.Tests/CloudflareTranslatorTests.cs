@@ -64,6 +64,13 @@ public class CloudflareTranslatorTests
     [InlineData("{\"success\":true,\"result\":{}}")]
     [InlineData("{\"success\":true,\"result\":{\"translated_text\":\"\"}}")]
     [InlineData("{\"success\":true,\"result\":{\"translated_text\":\"   \"}}")]
+    // v1.4.49：形状对不上的响应（根不是对象、success 不是布尔、result 不是
+    // 对象、translated_text 不是字符串）旧实现抛 InvalidOperationException。
+    [InlineData("[]")]
+    [InlineData("123")]
+    [InlineData("{\"success\":\"true\",\"result\":{\"translated_text\":\"你好\"}}")]
+    [InlineData("{\"success\":true,\"result\":\"x\"}")]
+    [InlineData("{\"success\":true,\"result\":{\"translated_text\":123}}")]
     [InlineData("not json at all")]
     [InlineData("")]
     public void ParseTranslatedText_Failure_ReturnsNull(string json)
