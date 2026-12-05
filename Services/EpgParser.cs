@@ -118,19 +118,25 @@ public static class EpgParser
     {
         if (string.IsNullOrEmpty(s)) return DateTime.MinValue;
         s = s.Trim();
-        if (s.Length < 14) return DateTime.MinValue;
 
         try
         {
             // P6：用 ReadOnlySpan 切片 + int.Parse(span) 零分配解析，
             // 原 6 次 int.Parse(Substring) + 2 次偏移 Substring 全是短命字符串。
             ReadOnlySpan<char> span = s.AsSpan();
+            // v1.4.51：XMLTV DTD 允许时间截断为初始子串（'YYYYMMDDhhmmss' 或其前缀，
+            // 如 '200007281733' 无秒、'YYYYMMDDhh' 无分秒）——旧实现要求整段至少
+            // 14 字符，12 位无秒时间整条节目被丢。现按前导数字位数取基长
+            //（8/10/12/14），缺失的时/分/秒按 0；奇数位或不足 8 位仍视为本体畸形。
+            var baseLen = 0;
+            while (baseLen < span.Length && char.IsDigit(span[baseLen])) baseLen++;
+            if (baseLen is not (8 or 10 or 12 or 14)) return DateTime.MinValue;
             var y = int.Parse(span[..4]);
             var mo = int.Parse(span.Slice(4, 2));
             var d = int.Parse(span.Slice(6, 2));
-            var h = int.Parse(span.Slice(8, 2));
-            var mi = int.Parse(span.Slice(10, 2));
-            var se = int.Parse(span.Slice(12, 2));
+            var h = baseLen >= 10 ? int.Parse(span.Slice(8, 2)) : 0;
+            var mi = baseLen >= 12 ? int.Parse(span.Slice(10, 2)) : 0;
+            var se = baseLen >= 14 ? int.Parse(span.Slice(12, 2)) : 0;
 
             var dt = new DateTime(y, mo, d, h, mi, se, DateTimeKind.Unspecified);
 
@@ -139,7 +145,7 @@ public static class EpgParser
             // 标准写法 s[14] 是空格导致偏移被静默丢弃；而无空格写法
             // 又把结果换算成 UTC，与调用方的本地时间比较口径不一。
             // 现统一跳过可选空格再读偏移，并换算为本地时间返回。
-            var off = 14;
+            var off = baseLen;
             if (off < span.Length && span[off] == ' ') off++;
             // Z 后缀（ISO 8601 的 UTC 标志，XMLTV DTD 称时间格式“loosely based on
             // ISO 8601”）：与 +0000 同义，须换算为本地时间。旧实现把 Z 当作无偏移

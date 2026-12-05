@@ -105,4 +105,36 @@ public class EpgParserTests
         var prog = Assert.Single(epg["cctv1"]);
         Assert.Equal(prog.Start.AddHours(1), prog.Stop);
     }
+
+    // v1.4.51：XMLTV DTD 允许时间截断为初始子串（无秒 12 位、无分秒 10 位、
+    // 仅日期 8 位，缺失部分按 0）——旧实现要求至少 14 字符，截断时间整条丢节目。
+    [Theory]
+    [InlineData("202601011200", 12, 0, 0)]   // 无秒
+    [InlineData("2026010112", 12, 0, 0)]     // 无分秒
+    [InlineData("20260101", 0, 0, 0)]        // 仅日期（零点）
+    public void TruncatedTime_KeepsProgramme(string start, int hour, int minute, int second)
+    {
+        var xml = $"<tv><programme start=\"{start}\" stop=\"20260101130000\" channel=\"cctv1\"><title>新闻联播</title></programme></tv>";
+        var epg = EpgParser.Parse(xml);
+        var prog = Assert.Single(epg["cctv1"]);
+        Assert.Equal(new DateTime(2026, 1, 1, hour, minute, second), prog.Start);
+    }
+
+    [Fact]
+    public void TruncatedTimeWithOffset_ConvertsLikeFullForm()
+    {
+        // 12 位无秒 + 偏移须与 14 位完整写法给出同一时刻（本地时区无关）。
+        var truncated = EpgParser.Parse("<tv><programme start=\"202601011200 +0800\" stop=\"202601011300 +0800\" channel=\"cctv1\"><title>新闻联播</title></programme></tv>");
+        var full = EpgParser.Parse("<tv><programme start=\"20260101120000 +0800\" stop=\"20260101130000 +0800\" channel=\"cctv1\"><title>新闻联播</title></programme></tv>");
+        Assert.Equal(full["cctv1"][0].Start, truncated["cctv1"][0].Start);
+        Assert.Equal(full["cctv1"][0].Stop, truncated["cctv1"][0].Stop);
+    }
+
+    [Fact]
+    public void OddLengthTime_IsStillDropped()
+    {
+        // 11 位（奇数位截断）不是合法初始子串，本体畸形仍整条丢弃。
+        var xml = "<tv><programme start=\"20260101120\" stop=\"20260101130000\" channel=\"cctv1\"><title>新闻联播</title></programme></tv>";
+        Assert.Empty(EpgParser.Parse(xml));
+    }
 }

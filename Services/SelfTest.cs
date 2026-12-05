@@ -149,6 +149,14 @@ public static class SelfTest
             var epgBadStop = EpgParser.Parse("<tv><programme start=\"20260101120000\" stop=\"20260101110000\" channel=\"cctv1\"><title>新闻联播</title></programme></tv>");
             lines.Add(epgBadStop.TryGetValue("cctv1", out var bsList) && bsList.Count == 1 && bsList[0].Stop == bsList[0].Start.AddHours(1)
                 ? "PASS EPG解析-结束不晚于开始补1小时" : "FAIL EPG解析-结束不晚于开始未补");
+            // v1.4.51：截断时间（12 位无秒）按 DTD 初始子串保留节目，缺失秒按 0；
+            // M3U 非 URL 杂行消费 EXTINF，不串到下一条裸 URL。
+            var epgTrunc = EpgParser.Parse("<tv><programme start=\"202601011200\" stop=\"20260101130000\" channel=\"cctv1\"><title>新闻联播</title></programme></tv>");
+            lines.Add(epgTrunc.TryGetValue("cctv1", out var trList) && trList.Count == 1 && trList[0].Start == new DateTime(2026, 1, 1, 12, 0, 0)
+                ? "PASS EPG解析-截断时间保留节目" : "FAIL EPG解析-截断时间丢节目");
+            var m3uLeak = M3uParser.Parse("#EXTM3U\n#EXTINF:-1 tvg-id=\"cctv1\" group-title=\"央视\",CCTV-1\nnot-a-url\nhttp://bare.m3u8");
+            lines.Add(m3uLeak.Count == 1 && m3uLeak[0].Name == "http://bare.m3u8" && m3uLeak[0].TvgId == null
+                ? "PASS M3U解析-杂行不串台名" : "FAIL M3U解析-杂行串台名");
 
             // --- EPG 空输入 ---
             lines.Add(EpgParser.Parse("").Count == 0 ? "PASS EPG空输入" : "FAIL EPG空输入");

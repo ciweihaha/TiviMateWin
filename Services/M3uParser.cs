@@ -100,6 +100,16 @@ public static class M3uParser
                     pendingLogo = null;
                     pendingTvgId = null;
                 }
+                else
+                {
+                    // v1.4.51：非 URL 的杂行（如相对路径、源里的说明文字）同样消费掉
+                    // 当前 EXTINF——旧实现只在 URL 命中时清 pending，杂行之后的下一条
+                    // 裸 URL 会串上上一台的名称/分组/logo/tvg-id，节目单与台标全错位。
+                    pendingName = "";
+                    pendingGroup = "未分组";
+                    pendingLogo = null;
+                    pendingTvgId = null;
+                }
             }
         }
 
