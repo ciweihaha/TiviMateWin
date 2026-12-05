@@ -64,4 +64,45 @@ public class EpgParserTests
         Assert.Empty(EpgParser.Parse(""));
         Assert.Empty(EpgParser.Parse("   "));
     }
+
+    // v1.4.50：畸形/越界时区偏移不再丢节目——旧实现对 +08:0 直接 int.Parse(":0")
+    // 抛错成 MinValue 整条跳过，+2400 在 DateTimeOffset 构造时抛错同样丢节目；
+    // 现在偏移读不出就按无偏移墙钟时间保留节目。
+    [Theory]
+    [InlineData("20260101120000 +08:0")]   // 冒号后只有一位数字（截断）
+    [InlineData("20260101120000 +2400")]   // 小时越界
+    [InlineData("20260101120000 +1460")]   // 分钟越界
+    [InlineData("20260101120000 +08")]     // 只有小时（截断）
+    public void MalformedOffset_KeepsProgrammeAsWallClock(string start)
+    {
+        var xml = $"<tv><programme start=\"{start}\" stop=\"20260101130000\" channel=\"cctv1\"><title>新闻联播</title></programme></tv>";
+        var epg = EpgParser.Parse(xml);
+        Assert.True(epg.TryGetValue("cctv1", out var list));
+        Assert.Single(list);
+        Assert.Equal(new DateTime(2026, 1, 1, 12, 0, 0), list[0].Start);
+    }
+
+    [Fact]
+    public void ValidColonOffset_StillConverts()
+    {
+        // +08:00 的 12:00 换算为 UTC 是 04:00；与 +0800 写法结果一致即为换算生效
+        //（本地时区无关：两种写法必须给出同一时刻）。
+        var colon = EpgParser.Parse("<tv><programme start=\"20260101120000 +08:00\" stop=\"20260101130000 +08:00\" channel=\"cctv1\"><title>新闻联播</title></programme></tv>");
+        var plain = EpgParser.Parse("<tv><programme start=\"20260101120000 +0800\" stop=\"20260101130000 +0800\" channel=\"cctv1\"><title>新闻联播</title></programme></tv>");
+        Assert.Equal(plain["cctv1"][0].Start, colon["cctv1"][0].Start);
+        Assert.Equal(plain["cctv1"][0].Stop, colon["cctv1"][0].Stop);
+    }
+
+    // v1.4.50：stop<=start（结束写到开始之前/零时长）按缺失处理补 1 小时，
+    // 不再原样保留成“13:00 - 12:00”且永远判不成正在播放。
+    [Theory]
+    [InlineData("20260101120000", "20260101110000")]  // 结束早于开始
+    [InlineData("20260101120000", "20260101120000")]  // 零时长
+    public void StopNotAfterStart_FallsBackToOneHour(string start, string stop)
+    {
+        var xml = $"<tv><programme start=\"{start}\" stop=\"{stop}\" channel=\"cctv1\"><title>新闻联播</title></programme></tv>";
+        var epg = EpgParser.Parse(xml);
+        var prog = Assert.Single(epg["cctv1"]);
+        Assert.Equal(prog.Start.AddHours(1), prog.Stop);
+    }
 }

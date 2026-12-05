@@ -41,7 +41,7 @@ public static class ChannelSearch
         // 央视别名：CCTV1 / CCTV-1 / CCTV 1 / 央视1 / 央视一套 → 中文名。
         var cctvTarget = ExpandCctvAlias(q);
         if (cctvTarget != null)
-            return name.Contains(cctvTarget, StringComparison.OrdinalIgnoreCase);
+            return MatchesCctvAlias(name, cctvTarget);
         // "央视"：名字或分组含 CCTV/央视。
         if (q == "央视")
             return name.Contains("CCTV", StringComparison.OrdinalIgnoreCase)
@@ -74,5 +74,22 @@ public static class ChannelSearch
         }
         else return null;
         return num != null && CctvNumberToName.TryGetValue(num, out var target) ? target : null;
+    }
+
+    /// <summary>别名目标与台名匹配（v1.4.50）：编号别名是精确指向，不能用裸子串——
+    /// “CCTV体育”是“CCTV体育赛事”的前缀，裸子串会让搜 CCTV5 把 CCTV5+（体育赛事）
+    /// 也搜出来。改判台名里实际命中的最长别名目标：台名含更长目标时它属于那个
+    /// 编号（如含“体育赛事”的是 5+，不算 5）；最长目标与所搜目标一致才算命中，
+    /// 带后缀的台名（如“CCTV体育 HD”）仍命中。</summary>
+    private static bool MatchesCctvAlias(string name, string target)
+    {
+        string? longest = null;
+        foreach (var candidate in CctvNumberToName.Values)
+        {
+            if (name.Contains(candidate, StringComparison.OrdinalIgnoreCase)
+                && (longest is null || candidate.Length > longest.Length))
+                longest = candidate;
+        }
+        return longest is not null && string.Equals(longest, target, StringComparison.OrdinalIgnoreCase);
     }
 }

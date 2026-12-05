@@ -73,7 +73,10 @@ public static class EpgParser
                 var start = ParseXmltvTime(startStr);
                 var stop = ParseXmltvTime(stopStr);
                 if (start == DateTime.MinValue) continue;
-                if (stop == DateTime.MinValue) stop = start.AddHours(1);
+                // v1.4.50：stop 缺失/解析失败之外，stop<=start（源数据把结束写到开始之前
+                // 或写成零时长）同样按缺失处理补 1 小时——旧实现原样保留，时间段显示
+                // 成“13:00 - 12:00”，且该节目永远判不成“正在播放”。
+                if (stop == DateTime.MinValue || stop <= start) stop = start.AddHours(1);
 
                 var title = el.Element("title")?.Value?.Trim() ?? "";
                 if (title.Length == 0) continue;
@@ -147,21 +150,41 @@ public static class EpgParser
             {
                 return new DateTimeOffset(dt, TimeSpan.Zero).LocalDateTime;
             }
-            if (off + 5 <= span.Length && (span[off] == '+' || span[off] == '-'))
+            if (off < span.Length && (span[off] == '+' || span[off] == '-'))
             {
+                // v1.4.50：偏移逐位校验后再换算——旧实现对截断/畸形偏移（如 +08:0）
+                // 直接 int.Parse(":0") 抛错被外层 catch 成 MinValue，整条节目被丢；
+                // 越界偏移（如 +2400、+1460）同样在 DateTimeOffset 构造时抛错丢节目。
+                // 偏移读不出/不合法时按无偏移口径返回墙钟时间，节目保留（与无偏移
+                // 既定约定一致），只有日期时间本体畸形才返回 MinValue。
                 var sign = span[off] == '+' ? 1 : -1;
-                var oh = int.Parse(span.Slice(off + 1, 2));
-                // 冒号偏移 +08:00（ISO 8601 写法，XMLTV DTD 称时间格式“loosely based on
-                // ISO 8601”）：冒号后有两位数字时跳过冒号再读分钟；否则不跳过、
-                // 仍走原有解析路径，截断偏移的行为与改前一致。
-                var miOff = off + 3;
-                if (miOff < span.Length && span[miOff] == ':' && miOff + 3 <= span.Length) miOff++;
-                var om = int.Parse(span.Slice(miOff, 2));
-                var offset = new TimeSpan(sign * oh, sign * om, 0);
-                return new DateTimeOffset(dt, offset).LocalDateTime;
+                if (TryParseOffset(span, off, sign, out var offset))
+                    return new DateTimeOffset(dt, offset).LocalDateTime;
+                return dt;
             }
             return dt;
         }
         catch { return DateTime.MinValue; }
+    }
+
+    /// <summary>解析时区偏移（v1.4.50）：接受 +ZZZZ 与冒号写法 +ZZ:ZZ，逐位校验数字
+    /// 与范围（小时 ≤14、分钟 ≤59，且 +14 只许整点，与 DateTimeOffset 的合法范围一致）；
+    /// 截断、非数字、越界一律返回 false，调用方按无偏移墙钟时间处理，不丢节目。</summary>
+    private static bool TryParseOffset(ReadOnlySpan<char> span, int off, int sign, out TimeSpan offset)
+    {
+        offset = TimeSpan.Zero;
+        // 小时两位：off+1、off+2 必须都在界内且为数字
+        if (off + 3 > span.Length || !char.IsDigit(span[off + 1]) || !char.IsDigit(span[off + 2]))
+            return false;
+        var oh = (span[off + 1] - '0') * 10 + (span[off + 2] - '0');
+        var miOff = off + 3;
+        // 冒号写法 +08:00：冒号后必须紧跟两位数字，否则视为畸形偏移
+        if (miOff < span.Length && span[miOff] == ':') miOff++;
+        if (miOff + 2 > span.Length || !char.IsDigit(span[miOff]) || !char.IsDigit(span[miOff + 1]))
+            return false;
+        var om = (span[miOff] - '0') * 10 + (span[miOff + 1] - '0');
+        if (oh > 14 || om > 59 || (oh == 14 && om != 0)) return false;
+        offset = new TimeSpan(sign * oh, sign * om, 0);
+        return true;
     }
 }

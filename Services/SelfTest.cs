@@ -77,6 +77,15 @@ public static class SelfTest
             var logoTrim = M3uParser.Parse("#EXTM3U\n#EXTINF:-1 tvg-logo=\" http://x.com/logo.png \",CCTV-1\nhttp://c.m3u8");
             lines.Add(logoTrim.Count == 1 && logoTrim[0].Logo == "http://x.com/logo.png"
                 ? "PASS M3U解析-logo空白归一" : "FAIL M3U解析-logo空白归一");
+            // v1.4.50：单引号属性值同样解析（旧正则只认双引号，单引号源属性全丢），
+            // 单引号值里的逗号不当成分隔逗号。
+            var singleQuote = M3uParser.Parse("#EXTM3U\n#EXTINF:-1 tvg-id='cctv1' group-title='央视,卫视',CCTV-1\nhttp://c.m3u8");
+            lines.Add(singleQuote.Count == 1 && singleQuote[0].TvgId == "cctv1" && singleQuote[0].Group == "央视,卫视" && singleQuote[0].Name == "CCTV-1"
+                ? "PASS M3U解析-单引号属性" : "FAIL M3U解析-单引号属性");
+            // v1.4.50：搜 CCTV5 不串到 CCTV体育赛事（5+）——别名按最长目标判定。
+            lines.Add(ChannelSearch.Matches("CCTV体育", "央视频道", 5, "CCTV5") && !ChannelSearch.Matches("CCTV体育赛事", "央视频道", 6, "CCTV5") &&
+                      ChannelSearch.Matches("CCTV体育赛事", "央视频道", 6, "CCTV5+")
+                ? "PASS 搜索-CCTV5不串5+" : "FAIL 搜索-CCTV5串5+");
 
             // --- EPG XMLTV 解析 ---
             var epgXml = """
@@ -132,6 +141,14 @@ public static class SelfTest
             lines.Add(epgPlain.TryGetValue("cctv1", out var pList) && pList.Count == 1 && pList[0].Start == new DateTime(2026, 1, 1, 12, 0, 0) &&
                       pList[0].Stop == new DateTime(2026, 1, 1, 13, 0, 0)
                 ? "PASS EPG解析-无偏移仍为墙钟时间" : "FAIL EPG时区-无偏移墙钟改变");
+            // v1.4.50：畸形/越界偏移（+08:0、+2400）按墙钟时间保留节目，不再整条丢弃；
+            // stop<=start 按缺失补 1 小时。
+            var epgBadOff = EpgParser.Parse("<tv><programme start=\"20260101120000 +08:0\" stop=\"20260101130000 +2400\" channel=\"cctv1\"><title>新闻联播</title></programme></tv>");
+            lines.Add(epgBadOff.TryGetValue("cctv1", out var boList) && boList.Count == 1 && boList[0].Start == new DateTime(2026, 1, 1, 12, 0, 0)
+                ? "PASS EPG解析-畸形偏移保留节目" : "FAIL EPG解析-畸形偏移丢节目");
+            var epgBadStop = EpgParser.Parse("<tv><programme start=\"20260101120000\" stop=\"20260101110000\" channel=\"cctv1\"><title>新闻联播</title></programme></tv>");
+            lines.Add(epgBadStop.TryGetValue("cctv1", out var bsList) && bsList.Count == 1 && bsList[0].Stop == bsList[0].Start.AddHours(1)
+                ? "PASS EPG解析-结束不晚于开始补1小时" : "FAIL EPG解析-结束不晚于开始未补");
 
             // --- EPG 空输入 ---
             lines.Add(EpgParser.Parse("").Count == 0 ? "PASS EPG空输入" : "FAIL EPG空输入");

@@ -9,8 +9,11 @@ public static class M3uParser
 {
     // P5：4 个属性正则合并为 1 个，一次 Matches 扫出全部属性；
     // 逐个 Match 每行要跑 4 遍正则。命名组按属性区分，匹配顺序不影响结果。
+    // v1.4.50：属性值同时认单引号（部分源写 tvg-id='cctv1'）——旧正则只认双引号，
+    // 单引号源的分组/logo/tvg-id 全丢，频道回落未分组、节目单按名回退也接不上。
+    // 单引号值用独立组名（gq/lq/nq/iq），取值时双/单二选一。
     private static readonly Regex AttrRx = new(
-        "(?:group-title\\s*=\\s*\"(?<g>[^\"]*)\"|tvg-logo\\s*=\\s*\"(?<l>[^\"]*)\"|tvg-name\\s*=\\s*\"(?<n>[^\"]*)\"|tvg-id\\s*=\\s*\"(?<i>[^\"]*)\")",
+        "(?:group-title\\s*=\\s*(?:\"(?<g>[^\"]*)\"|'(?<gq>[^']*)')|tvg-logo\\s*=\\s*(?:\"(?<l>[^\"]*)\"|'(?<lq>[^']*)')|tvg-name\\s*=\\s*(?:\"(?<n>[^\"]*)\"|'(?<nq>[^']*)')|tvg-id\\s*=\\s*(?:\"(?<i>[^\"]*)\"|'(?<iq>[^']*)'))",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static List<ChannelItem> Parse(string text)
@@ -57,14 +60,19 @@ public static class M3uParser
                 var hasTvgId = false;
                 foreach (Match am in AttrRx.Matches(attrs))
                 {
-                    if (!hasGroup && am.Groups["g"].Success) { pendingGroup = am.Groups["g"].Value.Trim(); hasGroup = true; }
+                    // v1.4.50：双/单引号二选一取值（同一匹配只命中其一）。
+                    var g = am.Groups["g"].Success ? am.Groups["g"] : am.Groups["gq"];
+                    var l = am.Groups["l"].Success ? am.Groups["l"] : am.Groups["lq"];
+                    var n = am.Groups["n"].Success ? am.Groups["n"] : am.Groups["nq"];
+                    var i = am.Groups["i"].Success ? am.Groups["i"] : am.Groups["iq"];
+                    if (!hasGroup && g.Success) { pendingGroup = g.Value.Trim(); hasGroup = true; }
                     // v1.4.49：tvg-logo 与 group/tvg-id/名称同口径 Trim——此前唯独 logo
                     // 不 Trim，属性值带首尾空白（tvg-logo=" http://… "）时地址原样存入，
                     // LogoService 拿带空白的地址请求与建缓存键，台标静默加载失败。
-                    else if (!hasLogo && am.Groups["l"].Success) { pendingLogo = am.Groups["l"].Value.Trim(); hasLogo = true; }
-                    else if (!hasTvgId && am.Groups["i"].Success) { pendingTvgId = am.Groups["i"].Value.Trim(); hasTvgId = true; }
-                    else if (am.Groups["n"].Success && string.IsNullOrEmpty(pendingName))
-                        pendingName = am.Groups["n"].Value.Trim();
+                    else if (!hasLogo && l.Success) { pendingLogo = l.Value.Trim(); hasLogo = true; }
+                    else if (!hasTvgId && i.Success) { pendingTvgId = i.Value.Trim(); hasTvgId = true; }
+                    else if (n.Success && string.IsNullOrEmpty(pendingName))
+                        pendingName = n.Value.Trim();
                 }
                 if (string.IsNullOrEmpty(pendingGroup)) pendingGroup = "未分组";
             }
@@ -98,15 +106,21 @@ public static class M3uParser
         return result;
     }
 
-    /// <summary>返回分隔属性与显示名的逗号位置：第一个不在双引号内的逗号；无则 -1。</summary>
+    /// <summary>返回分隔属性与显示名的逗号位置：第一个不在引号内的逗号；无则 -1。
+    /// v1.4.50：单引号属性值（group-title='央视,卫视'）同样算引号内——只认双引号时
+    /// 单引号值里的逗号会被当成分隔逗号，名称与属性段一起切错。两种引号互斥跟踪
+    ///（双引号内的单引号只是普通字符，反之亦然）；分隔逗号在名称之前，名称里的
+    /// 撇号不会影响判定。</summary>
     private static int IndexOfNameComma(string line)
     {
-        var inQuotes = false;
+        var inDouble = false;
+        var inSingle = false;
         for (var i = 0; i < line.Length; i++)
         {
             var c = line[i];
-            if (c == '"') inQuotes = !inQuotes;
-            else if (c == ',' && !inQuotes) return i;
+            if (c == '"' && !inSingle) inDouble = !inDouble;
+            else if (c == '\'' && !inDouble) inSingle = !inSingle;
+            else if (c == ',' && !inDouble && !inSingle) return i;
         }
         return -1;
     }

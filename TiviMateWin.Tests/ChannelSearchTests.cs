@@ -65,6 +65,22 @@ public class ChannelSearchTests
         Assert.True(ChannelSearch.Matches(expected, "央视频道", 1, q));
     }
 
+    // v1.4.50：“CCTV体育”是“CCTV体育赛事”的前缀，裸子串会让搜 CCTV5 把 5+ 也搜出来；
+    // 别名按台名命中的最长目标判定，CCTV5 只命中体育、CCTV5+ 只命中体育赛事。
+    [Fact]
+    public void CctvAlias_SportsPrefix_DoesNotCrossMatch()
+    {
+        Assert.True(ChannelSearch.Matches("CCTV体育", "央视频道", 5, "CCTV5"));
+        Assert.False(ChannelSearch.Matches("CCTV体育赛事", "央视频道", 6, "CCTV5"));
+        Assert.True(ChannelSearch.Matches("CCTV体育赛事", "央视频道", 6, "CCTV5+"));
+        Assert.False(ChannelSearch.Matches("CCTV体育", "央视频道", 5, "CCTV5+"));
+        // 带后缀的台名仍命中对应编号
+        Assert.True(ChannelSearch.Matches("CCTV体育 HD", "央视频道", 5, "CCTV5"));
+        Assert.False(ChannelSearch.Matches("CCTV体育赛事 HD", "央视频道", 6, "CCTV5"));
+        // 中文套数写法同口径
+        Assert.False(ChannelSearch.Matches("CCTV体育赛事", "央视频道", 6, "央视五套"));
+    }
+
     [Fact]
     public void CctvAlias_NonCctv_ReturnsNull()
     {
