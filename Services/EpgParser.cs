@@ -78,15 +78,18 @@ public static class EpgParser
                 // 成“13:00 - 12:00”，且该节目永远判不成“正在播放”。
                 if (stop == DateTime.MinValue || stop <= start) stop = start.AddHours(1);
 
-                var title = el.Element("title")?.Value?.Trim() ?? "";
+                // v1.4.52：title/desc/category 取第一个非空元素——XMLTV 允许同一节目带
+                // 多个不同语言的 title（如 <title lang="en"></title><title lang="zh">新闻联播</title>），
+                // 旧实现只看第一个，首个为空时整条节目被丢、desc/category 同理白丢。
+                var title = FirstNonEmpty(el, "title") ?? "";
                 if (title.Length == 0) continue;
 
                 var prog = new EpgProgram
                 {
                     ChannelId = channelId,
                     Title = title,
-                    Description = el.Element("desc")?.Value?.Trim(),
-                    Category = el.Element("category")?.Value?.Trim(),
+                    Description = FirstNonEmpty(el, "desc"),
+                    Category = FirstNonEmpty(el, "category"),
                     Start = start,
                     Stop = stop
                 };
@@ -109,6 +112,17 @@ public static class EpgParser
             AppLog.Error($"epg parse failed: {ex.GetType().Name}: {ex.Message}");
         }
         return result;
+    }
+
+    /// <summary>取同名子元素中第一个非空文本（已 Trim）；全空或不存在返回 null。</summary>
+    private static string? FirstNonEmpty(XElement el, string name)
+    {
+        foreach (var child in el.Elements(name))
+        {
+            var value = child.Value?.Trim();
+            if (!string.IsNullOrEmpty(value)) return value;
+        }
+        return null;
     }
 
     /// <summary>解析 XMLTV 时间格式：yyyyMMddHHmmss +ZZZZ（如 20260101120000 +0800），

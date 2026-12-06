@@ -41,7 +41,7 @@ public static class ChannelSearch
         // 央视别名：CCTV1 / CCTV-1 / CCTV 1 / 央视1 / 央视一套 → 中文名。
         var cctvTarget = ExpandCctvAlias(q);
         if (cctvTarget != null)
-            return MatchesCctvAlias(name, cctvTarget);
+            return MatchesCctvAlias(name, cctvTarget) || MatchesLiteralCctvNumber(name, q);
         // "央视"：名字或分组含 CCTV/央视。
         if (q == "央视")
             return name.Contains("CCTV", StringComparison.OrdinalIgnoreCase)
@@ -91,5 +91,37 @@ public static class ChannelSearch
                 longest = candidate;
         }
         return longest is not null && string.Equals(longest, target, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>字面编号台名匹配（v1.4.52）：别名展开只认源里的中文名（CCTV综合），
+    /// 但不少源把台名写成字面编号（CCTV-1 综合、CCTV1、CCTV 5+）——这类台名不含
+    /// 中文目标，搜 CCTV1 时别名判定恒假、普通子串也因连字符/空格对不上，整台搜不到。
+    /// 补一条字面判定：台名与查询同口径归一化（去空格/连字符/间隔号、转大写）后含
+    /// “CCTV+编号”，且编号后紧跟的字符不是数字也不是 '+'——否则 CCTV1 会串到
+    /// CCTV15、CCTV5 会串到 CCTV5+（与 v1.4.50 的最长目标判定同一防串原则）。</summary>
+    private static bool MatchesLiteralCctvNumber(string name, string query)
+    {
+        var q = query.Trim().ToUpperInvariant().Replace(" ", "").Replace("-", "").Replace("·", "");
+        string? num = null;
+        if (q.StartsWith("CCTV", StringComparison.Ordinal)) num = q["CCTV".Length..];
+        else if (q.StartsWith("央视", StringComparison.Ordinal))
+        {
+            var rest = q["央视".Length..].Replace("套", "").Replace("台", "");
+            num = ChineseNumeralToNumber.TryGetValue(rest, out var mapped) ? mapped : rest;
+        }
+        if (num is null || !CctvNumberToName.ContainsKey(num)) return false;
+
+        var normalized = name.ToUpperInvariant().Replace(" ", "").Replace("-", "").Replace("·", "");
+        var needle = "CCTV" + num;
+        var idx = 0;
+        while ((idx = normalized.IndexOf(needle, idx, StringComparison.Ordinal)) >= 0)
+        {
+            var after = idx + needle.Length;
+            if (after >= normalized.Length) return true;
+            var next = normalized[after];
+            if (!char.IsDigit(next) && next != '+') return true;
+            idx++;
+        }
+        return false;
     }
 }

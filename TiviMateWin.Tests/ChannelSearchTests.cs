@@ -81,6 +81,21 @@ public class ChannelSearchTests
         Assert.False(ChannelSearch.Matches("CCTV体育赛事", "央视频道", 6, "央视五套"));
     }
 
+    // v1.4.52：源把台名写成字面编号（CCTV-1 综合）时，中文目标判定恒假、普通子串
+    // 也因连字符对不上，搜 CCTV1 整台搜不到；补字面编号判定，编号后防串（1 不串 15、5 不串 5+）。
+    [Fact]
+    public void CctvAlias_LiteralNumberedName_Matches()
+    {
+        Assert.True(ChannelSearch.Matches("CCTV-1 综合", "央视频道", 1, "CCTV1"));
+        Assert.True(ChannelSearch.Matches("CCTV1", "央视频道", 1, "CCTV-1"));
+        Assert.True(ChannelSearch.Matches("CCTV 13 新闻", "央视频道", 13, "央视十三套"));
+        Assert.True(ChannelSearch.Matches("CCTV-5+ 体育赛事", "央视频道", 6, "CCTV5+"));
+        // 防串：编号后紧跟数字或 '+' 不算命中
+        Assert.False(ChannelSearch.Matches("CCTV15 音乐", "央视频道", 15, "CCTV1"));
+        Assert.False(ChannelSearch.Matches("CCTV-5+ 体育赛事", "央视频道", 6, "CCTV5"));
+        Assert.True(ChannelSearch.Matches("CCTV15 音乐", "央视频道", 15, "CCTV15"));
+    }
+
     [Fact]
     public void CctvAlias_NonCctv_ReturnsNull()
     {

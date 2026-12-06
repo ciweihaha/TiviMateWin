@@ -73,6 +73,11 @@ public static class UpdateChecker
             GhProxy: $"https://gh-proxy.com/https://github.com/{path}");
     }
 
+    /// <summary>下载是否完整（纯逻辑，供测试）：非空，且响应给了 ContentLength 时
+    /// 实际字节数必须与之一致；没给长度（分块传输）只能按非空判定。</summary>
+    public static bool IsCompleteDownload(long total, long? contentLength) =>
+        total > 0 && (contentLength is null || total == contentLength.Value);
+
     /// <summary>查最新版本：直连 API → gh-proxy → ghfast，拿到 tag 即停；
     /// 三条都失败返回 Error（界面显示“检查失败”，不弹错）。</summary>
     public static async Task<CheckResult> CheckAsync(string currentDisplay, CancellationToken ct = default)
@@ -126,7 +131,12 @@ public static class UpdateChecker
                     if (total > MaxDownloadBytes) throw new InvalidDataException("download exceeds size limit");
                     await file.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
                 }
-                if (total == 0) throw new InvalidDataException("empty download");
+                // v1.4.52：完整性校验——旧实现只查 total==0，连接中途干净断开
+                //（分块传输无异常收尾）时残包会被当成功返回，后面解压才报错、
+                // 还不会再试下一条镜像。响应给了 ContentLength 时必须字节数对上，
+                // 对不上抛错走下一条镜像（残文件在 catch 里删）。
+                if (!IsCompleteDownload(total, resp.Content.Headers.ContentLength))
+                    throw new InvalidDataException("incomplete download");
                 return true;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)

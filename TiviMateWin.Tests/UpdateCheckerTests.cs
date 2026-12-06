@@ -54,6 +54,19 @@ public class UpdateCheckerTests
         Assert.Equal("https://gh-proxy.com/https://github.com/ciweihaha/TiviMateWin/releases/download/v1.4.36/TiviMateWin-win-x64.zip", urls.GhProxy);
     }
 
+    // v1.4.52：下载完整性——只查非空时中途断开的残包会被当成功；给了
+    // ContentLength 必须字节数对上才算完整，没给长度时非空即算。
+    [Fact]
+    public void IsCompleteDownload_ChecksLengthWhenKnown()
+    {
+        Assert.True(UpdateChecker.IsCompleteDownload(100, 100));
+        Assert.False(UpdateChecker.IsCompleteDownload(99, 100));
+        Assert.False(UpdateChecker.IsCompleteDownload(101, 100));
+        Assert.False(UpdateChecker.IsCompleteDownload(0, 0));
+        Assert.True(UpdateChecker.IsCompleteDownload(100, null));
+        Assert.False(UpdateChecker.IsCompleteDownload(0, null));
+    }
+
     [Fact]
     public void ApiUrl_PointsAtThisRepo()
     {

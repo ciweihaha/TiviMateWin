@@ -130,6 +130,29 @@ public class EpgParserTests
         Assert.Equal(full["cctv1"][0].Stop, truncated["cctv1"][0].Stop);
     }
 
+    // v1.4.52：多语言 title 首个为空时旧实现整条丢节目——XMLTV 允许同一节目带
+    // 多个 title，须取第一个非空的；desc/category 同口径。
+    [Fact]
+    public void EmptyFirstTitle_FallsBackToNextTitle()
+    {
+        var xml = "<tv><programme start=\"20260101120000 +0800\" stop=\"20260101130000 +0800\" channel=\"cctv1\">" +
+                  "<title lang=\"en\"></title><title lang=\"zh\">新闻联播</title>" +
+                  "<desc>  </desc><desc>晚间新闻</desc><category></category><category>新闻</category>" +
+                  "</programme></tv>";
+        var prog = Assert.Single(EpgParser.Parse(xml)["cctv1"]);
+        Assert.Equal("新闻联播", prog.Title);
+        Assert.Equal("晚间新闻", prog.Description);
+        Assert.Equal("新闻", prog.Category);
+    }
+
+    [Fact]
+    public void AllTitlesEmpty_StillDropped()
+    {
+        var xml = "<tv><programme start=\"20260101120000 +0800\" stop=\"20260101130000 +0800\" channel=\"cctv1\">" +
+                  "<title></title><title>  </title></programme></tv>";
+        Assert.Empty(EpgParser.Parse(xml));
+    }
+
     [Fact]
     public void OddLengthTime_IsStillDropped()
     {
