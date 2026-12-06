@@ -48,6 +48,7 @@
     <Compile Include="..\Services\CloseSource.cs" Link="CloseSource.cs" />
     <Compile Include="..\Services\DigitTuner.cs" Link="DigitTuner.cs" />
     <Compile Include="..\Services\M3uParser.cs" Link="M3uParser.cs" />
+    <Compile Include="..\Services\OpenListService.cs" Link="OpenListService.cs" />
     <Compile Include="..\Models\ChannelItem.cs" Link="ChannelItem.cs" />
   </ItemGroup>
 

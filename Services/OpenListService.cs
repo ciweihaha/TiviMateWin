@@ -124,6 +124,48 @@ public sealed class OpenListService : IDisposable
         catch { return null; }
     }
 
+    /// <summary>解析一页目录响应（纯逻辑，供测试）：返回本页条目与原始条数
+    /// （分页终止判定用原始条数，不受坏条目过滤影响）。形状对不上的响应
+    ///（根/data 非对象、content 非数组）返回空页；单条坏条目（name 非字符串、
+    /// is_dir 非布尔）只跳过该条，不拖垮整页——v1.4.53 前 GetString/GetBoolean/
+    /// TryGetProperty 未判 ValueKind，服务端返回畸形形状时整页抛
+    /// InvalidOperationException，与本类“失败返回空/不抛错”的约定不符
+    ///（与 v1.4.49 翻译响应同类问题）。</summary>
+    public static (List<Entry> Entries, int RawCount) ParseListPage(JsonElement root, string path)
+    {
+        var entries = new List<Entry>();
+        if (root.ValueKind != JsonValueKind.Object) return (entries, 0);
+        if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
+            return (entries, 0);
+        if (!data.TryGetProperty("content", out var content) ||
+            content.ValueKind != JsonValueKind.Array) return (entries, 0);
+        var rawCount = content.GetArrayLength();
+        foreach (var item in content.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            var name = item.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String
+                ? n.GetString() : null;
+            if (string.IsNullOrEmpty(name)) continue;
+            var isDir = item.TryGetProperty("is_dir", out var d) && d.ValueKind == JsonValueKind.True;
+            var size = item.TryGetProperty("size", out var s) && s.TryGetInt64(out var sz) ? sz : 0;
+            entries.Add(new Entry { Name = name, IsDir = isDir, Size = size, Path = JoinPath(path, name) });
+        }
+        return (entries, rawCount);
+    }
+
+    /// <summary>从 /api/fs/get 响应取直链（纯逻辑，供测试）：形状对不上
+    ///（根/data 非对象、raw_url 非字符串或为空）一律返回 null，不抛错。</summary>
+    public static string? ParseRawUrl(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object) return null;
+        if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
+            return null;
+        if (!data.TryGetProperty("raw_url", out var raw) || raw.ValueKind != JsonValueKind.String)
+            return null;
+        var url = raw.GetString();
+        return string.IsNullOrWhiteSpace(url) ? null : url;
+    }
+
     /// <summary>列目录：返回子文件夹与文件（失败返回空列表）。
     /// 大目录分页拉取：单页 200 条，循环拉到不足一页为止；页数上限 50 页（1 万项），
     /// 避免异常服务端无限返回。失败页返回已有结果（不抛错）。</summary>
@@ -137,19 +179,8 @@ public sealed class OpenListService : IDisposable
             using var doc = await PostApiAsync("/api/fs/list",
                 new { path, password = "", page, per_page = perPage, refresh = false }, ct);
             if (doc is null) break;
-            if (!doc.RootElement.TryGetProperty("data", out var data)) break;
-            if (!data.TryGetProperty("content", out var content) ||
-                content.ValueKind != JsonValueKind.Array) break;
-            var rawCount = content.GetArrayLength();
-            foreach (var item in content.EnumerateArray())
-            {
-                if (item.ValueKind != JsonValueKind.Object) continue;
-                var name = item.TryGetProperty("name", out var n) ? n.GetString() : null;
-                if (string.IsNullOrEmpty(name)) continue;
-                var isDir = item.TryGetProperty("is_dir", out var d) && d.GetBoolean();
-                var size = item.TryGetProperty("size", out var s) && s.TryGetInt64(out var sz) ? sz : 0;
-                result.Add(new Entry { Name = name, IsDir = isDir, Size = size, Path = JoinPath(path, name) });
-            }
+            var (entries, rawCount) = ParseListPage(doc.RootElement, path);
+            result.AddRange(entries);
             if (rawCount < perPage) break;
         }
         return result;
@@ -159,11 +190,7 @@ public sealed class OpenListService : IDisposable
     public async Task<string?> GetRawUrlAsync(string path, CancellationToken ct = default)
     {
         using var doc = await PostApiAsync("/api/fs/get", new { path, password = "" }, ct);
-        if (doc is null) return null;
-        if (!doc.RootElement.TryGetProperty("data", out var data)) return null;
-        if (!data.TryGetProperty("raw_url", out var raw)) return null;
-        var url = raw.GetString();
-        return string.IsNullOrWhiteSpace(url) ? null : url;
+        return doc is null ? null : ParseRawUrl(doc.RootElement);
     }
 
     public void Dispose() => _http.Dispose();

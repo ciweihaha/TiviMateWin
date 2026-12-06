@@ -732,6 +732,15 @@ public static class SelfTest
                 ? "PASS OpenList路径拼接" : "FAIL OpenList路径拼接");
             lines.Add(OpenListService.ParentPath("/电影/动作") == "/电影" && OpenListService.ParentPath("/") == "/" && OpenListService.ParentPath("/电影") == "/"
                 ? "PASS OpenList上级路径" : "FAIL OpenList上级路径");
+            // v1.4.53：畸形响应形状不抛错、坏条目只跳过该条
+            using (var badDoc = System.Text.Json.JsonDocument.Parse(
+                "{\"data\":{\"content\":[{\"name\":42},{\"name\":\"a.mp4\",\"is_dir\":\"x\"}]}}"))
+            {
+                var (badEntries, badRaw) = OpenListService.ParseListPage(badDoc.RootElement, "/");
+                lines.Add(badRaw == 2 && badEntries.Count == 1 && badEntries[0].Name == "a.mp4" && !badEntries[0].IsDir
+                    && OpenListService.ParseRawUrl(badDoc.RootElement) == null
+                    ? "PASS OpenList畸形响应" : "FAIL OpenList畸形响应");
+            }
 
             // --- 播放测试（v1.4.16：连续播 30 秒，覆盖 18 秒停播问题） ---
             // 裸 libvlc 在这条 SCF 流上播完一个 HLS 窗口就停（CI 实测约 22 秒停，
