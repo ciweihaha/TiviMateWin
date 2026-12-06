@@ -127,8 +127,8 @@ public sealed class OpenListService : IDisposable
     /// <summary>解析一页目录响应（纯逻辑，供测试）：返回本页条目与原始条数
     /// （分页终止判定用原始条数，不受坏条目过滤影响）。形状对不上的响应
     ///（根/data 非对象、content 非数组）返回空页；单条坏条目（name 非字符串、
-    /// is_dir 非布尔）只跳过该条，不拖垮整页——v1.4.53 前 GetString/GetBoolean/
-    /// TryGetProperty 未判 ValueKind，服务端返回畸形形状时整页抛
+    /// is_dir 非布尔、size 非数字）只跳过该条或按默认值处理，不拖垮整页——v1.4.53 前 GetString/GetBoolean/
+    /// TryGetProperty/TryGetInt64 未判 ValueKind，服务端返回畸形形状时整页抛
     /// InvalidOperationException，与本类“失败返回空/不抛错”的约定不符
     ///（与 v1.4.49 翻译响应同类问题）。</summary>
     public static (List<Entry> Entries, int RawCount) ParseListPage(JsonElement root, string path)
@@ -147,7 +147,7 @@ public sealed class OpenListService : IDisposable
                 ? n.GetString() : null;
             if (string.IsNullOrEmpty(name)) continue;
             var isDir = item.TryGetProperty("is_dir", out var d) && d.ValueKind == JsonValueKind.True;
-            var size = item.TryGetProperty("size", out var s) && s.TryGetInt64(out var sz) ? sz : 0;
+            var size = item.TryGetProperty("size", out var s) && s.ValueKind == JsonValueKind.Number && s.TryGetInt64(out var sz) ? sz : 0;
             entries.Add(new Entry { Name = name, IsDir = isDir, Size = size, Path = JoinPath(path, name) });
         }
         return (entries, rawCount);
