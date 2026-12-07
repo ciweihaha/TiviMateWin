@@ -8,7 +8,9 @@ namespace TiviMateWin.Tests;
 
 /// <summary>EPG 自动重抓判定测试（v1.4.32）：服务端节目单每天更新，app 以前只在加载
 /// 播放列表时抓一次，之后只重绘本地显示、从不重抓，节目单会停在昨天。判定须覆盖：
-/// 每小时重抓、数据过期立即重抓、5 分钟内不重复发起、从未加载过不触发。</summary>
+/// 每小时重抓、数据过期立即重抓、5 分钟内不重复发起。
+/// v1.4.55：从未成功抓到过也不再直接返回 false——首抓失败后按 5 分钟节流重试首抓，
+/// 否则每分钟 tick/回前台永远等不到重试，节目单永久空白。</summary>
 public class EpgAutoRefreshTests
 {
     private static List<EpgProgram> Programs(params (int startHour, int stopHour)[] ranges)
@@ -51,10 +53,29 @@ public class EpgAutoRefreshTests
     }
 
     [Fact]
-    public void NeverLoaded_DoesNotRefetch()
+    public void NeverLoaded_RetriesAfterFiveMinuteThrottle()
     {
+        // v1.4.55：首抓失败后不再只等下次加载播放列表——上次尝试已过 5 分钟就重试首抓。
         var now = new DateTime(2026, 11, 19, 10, 0, 0);
-        Assert.False(EpgRefreshPolicy.ShouldRefetchEpg(null, DateTime.MinValue, now, dataExpired: true));
+        Assert.True(EpgRefreshPolicy.ShouldRefetchEpg(null, now.AddMinutes(-10), now, dataExpired: false));
+        Assert.True(EpgRefreshPolicy.ShouldRefetchEpg(null, now.AddMinutes(-5), now, dataExpired: false));
+    }
+
+    [Fact]
+    public void NeverLoaded_ThrottledWithinFiveMinutes()
+    {
+        // 5 分钟内不重复发起：刚失败的首抓不等 tick 刷屏。
+        var now = new DateTime(2026, 11, 19, 10, 0, 0);
+        Assert.False(EpgRefreshPolicy.ShouldRefetchEpg(null, now.AddMinutes(-1), now, dataExpired: false));
+        Assert.False(EpgRefreshPolicy.ShouldRefetchEpg(null, now.AddMinutes(-4), now, dataExpired: false));
+    }
+
+    [Fact]
+    public void NeverLoaded_NoAttemptYet_Retries()
+    {
+        // 从未尝试过（lastAttemptAt 为初始值）：不卡在“从未加载”分支，直接允许重试。
+        var now = new DateTime(2026, 11, 19, 10, 0, 0);
+        Assert.True(EpgRefreshPolicy.ShouldRefetchEpg(null, DateTime.MinValue, now, dataExpired: false));
     }
 
     [Fact]

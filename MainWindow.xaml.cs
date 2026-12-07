@@ -323,6 +323,7 @@ public partial class MainWindow : Window
     // EPG 电子节目指南：频道id → 节目列表
     private Dictionary<string, List<EpgProgram>> _epg = new();
     private string? _epgUrl;
+    private string? _epgKnownUrl;   // v1.4.55：最近一次从播放列表解析出的 EPG 地址（无论加载成败）；首抓失败后 _epgUrl 仍为 null，自动刷新凭它重试，见 TryRefreshEpgIfDue
     private int _epgSeq;   // F7：EPG 加载序号：只采纳最后一次请求的结果，防止旧结果覆盖新结果
     private string? _epgLoadingUrl;   // M3：正在加载的 EPG 地址（与 _epgUrl 分离：失败时 _epgUrl 不动，下次刷新可重试；加载中不重复发起）
     private DateTime? _epgLoadedAt;   // v1.4.32：上次成功抓到 EPG 的时间；超 1 小时触发自动重抓
@@ -980,6 +981,9 @@ public partial class MainWindow : Window
                 // M3：_epgUrl 只在 LoadEpgAsync 成功后才更新（失败时保持旧值，下次刷新可重试）；
                 // _epgLoadingUrl 防止同一地址在加载中被重复发起。
                 var epgUrl = ExtractEpgUrl(text);
+                // v1.4.55：记下最近一次解析出的 EPG 地址（无论加载成败）——首抓失败时
+                // _epgUrl 仍为 null，自动刷新凭 _epgKnownUrl 重试，见 TryRefreshEpgIfDue。
+                if (epgUrl != null) _epgKnownUrl = epgUrl;
                 if (epgUrl != null && epgUrl != _epgUrl && epgUrl != _epgLoadingUrl)
                 {
                     _epgLoadingUrl = epgUrl;
@@ -2966,18 +2970,23 @@ public partial class MainWindow : Window
     }
 
     /// <summary>按三路触发检查节目单时效，到期就重抓（v1.4.32）：每分钟 tick、回前台时调用。
-    /// 只在已有成功加载的 EPG 地址时才发起；加载中不重复发起；失败不清空旧数据
+    /// 首抓失败时也重试（v1.4.55）：_epgUrl 只在成功后才赋值，首抓失败时它为 null，
+    /// 旧逻辑到此直接 return，每分钟 tick/回前台永远等不到重试，节目单永久空白；
+    /// 现改用最近一次解析出的地址（_epgKnownUrl）发起，仍受 5 分钟节流约束。
+    /// 只在有地址且不在加载中时发起；失败不清空旧数据
     /// （LoadEpgAsync 失败分支只记日志），下次检查可再试。判定在 EpgRefreshPolicy（纯逻辑可单测）。</summary>
     private void TryRefreshEpgIfDue()
     {
         try
         {
-            if (_closing || _epgUrl is null || _epgLoadingUrl != null) return;
+            // v1.4.55：_epgUrl 为 null 时用最近一次解析出的地址重试首抓；两个都没有才不发起。
+            var url = _epgUrl ?? _epgKnownUrl;
+            if (_closing || url is null || _epgLoadingUrl != null) return;
             var expired = _current != null && EpgRefreshPolicy.EpgDataExpired(GetPrograms(_current), DateTime.Now);
             if (!EpgRefreshPolicy.ShouldRefetchEpg(_epgLoadedAt, _lastEpgFetchAttempt, DateTime.Now, expired)) return;
-            AppLog.Info($"epg auto-refresh: refetching {AppConfig.RedactUrlForLog(_epgUrl)} (loaded {_epgLoadedAt:HH:mm}, expired={expired})");
-            _epgLoadingUrl = _epgUrl;
-            _ = LoadEpgAsync(_epgUrl, _netCts.Token);
+            AppLog.Info($"epg auto-refresh: refetching {AppConfig.RedactUrlForLog(url)} (loaded {_epgLoadedAt:HH:mm}, expired={expired})");
+            _epgLoadingUrl = url;
+            _ = LoadEpgAsync(url, _netCts.Token);
         }
         catch (Exception ex) { AppLog.Error($"epg auto-refresh check failed: {ex.Message}"); }
     }

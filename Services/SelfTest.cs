@@ -242,7 +242,9 @@ public static class SelfTest
 
             // --- EPG 自动重抓判定（v1.4.32，纯逻辑） ---
             // 节目单只在加载播放列表时抓一次，之后只重绘本地显示：每小时重抓、
-            // 数据过期立即重抓、5 分钟内不重复发起、从未加载过不触发。
+            // 数据过期立即重抓、5 分钟内不重复发起。
+            // v1.4.55：从未成功抓到过也按 5 分钟节流重试首抓（旧逻辑直接不触发，
+            // 首抓失败后节目单永久空白，只能靠手动刷新播放列表或重启）。
             var epgNow = new DateTime(2026, 11, 19, 10, 0, 0);
             lines.Add(EpgRefreshPolicy.ShouldRefetchEpg(epgNow.AddHours(-1), epgNow.AddHours(-1), epgNow, false)
                 ? "PASS EPG自动重抓-超1小时重抓" : "FAIL EPG自动重抓-超1小时重抓");
@@ -252,8 +254,10 @@ public static class SelfTest
                 ? "PASS EPG自动重抓-数据过期立即重抓" : "FAIL EPG自动重抓-数据过期立即重抓");
             lines.Add(!EpgRefreshPolicy.ShouldRefetchEpg(epgNow.AddHours(-2), epgNow.AddMinutes(-4), epgNow, true)
                 ? "PASS EPG自动重抓-5分钟内不重复发起" : "FAIL EPG自动重抓-5分钟内不重复发起");
-            lines.Add(!EpgRefreshPolicy.ShouldRefetchEpg(null, DateTime.MinValue, epgNow, true)
-                ? "PASS EPG自动重抓-从未加载不触发" : "FAIL EPG自动重抓-从未加载不触发");
+            lines.Add(EpgRefreshPolicy.ShouldRefetchEpg(null, epgNow.AddMinutes(-10), epgNow, false)
+                ? "PASS EPG自动重抓-从未加载且超5分钟重试首抓" : "FAIL EPG自动重抓-从未加载且超5分钟重试首抓");
+            lines.Add(!EpgRefreshPolicy.ShouldRefetchEpg(null, epgNow.AddMinutes(-1), epgNow, false)
+                ? "PASS EPG自动重抓-从未加载5分钟内不重复发起" : "FAIL EPG自动重抓-从未加载5分钟内不重复发起");
             var epgStaleProgs = new List<EpgProgram>
             {
                 new() { Start = new DateTime(2026, 11, 19, 0, 0, 0), Stop = new DateTime(2026, 11, 19, 20, 0, 0), Title = "旧节目" }
