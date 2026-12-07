@@ -39,7 +39,11 @@ public static class UpdateChecker
         try
         {
             using var doc = JsonDocument.Parse(json);
-            if (doc.RootElement.TryGetProperty("tag_name", out var tag))
+            // v1.4.54：GetString 只对 String 可用——镜像/代理出错时可能返回
+            // {"tag_name":123} 这类形状，旧实现直接 GetString 会抛
+            // InvalidOperationException（虽被外层 catch 兜住返回 null，但与
+            // “取不到返回 null”的约定不符）；先判 ValueKind 再取字段。
+            if (doc.RootElement.TryGetProperty("tag_name", out var tag) && tag.ValueKind == JsonValueKind.String)
             {
                 var value = tag.GetString();
                 return string.IsNullOrWhiteSpace(value) ? null : value.Trim();

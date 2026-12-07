@@ -20,6 +20,17 @@ public class UpdateCheckerTests
         Assert.Null(UpdateChecker.ParseLatestTag("{\"tag_name\":\"\"}"));
     }
 
+    // v1.4.54：tag_name 非字符串（数字/null/布尔/数组/对象）不抛错、返回 null。
+    [Fact]
+    public void ParseLatestTag_NonStringTag_ReturnsNull()
+    {
+        Assert.Null(UpdateChecker.ParseLatestTag("{\"tag_name\":123}"));
+        Assert.Null(UpdateChecker.ParseLatestTag("{\"tag_name\":null}"));
+        Assert.Null(UpdateChecker.ParseLatestTag("{\"tag_name\":true}"));
+        Assert.Null(UpdateChecker.ParseLatestTag("{\"tag_name\":[\"v1.4.54\"]}"));
+        Assert.Null(UpdateChecker.ParseLatestTag("{\"tag_name\":{\"v\":\"v1.4.54\"}}"));
+    }
+
     [Fact]
     public void IsNewer_NewerTag_ReturnsTrue()
     {

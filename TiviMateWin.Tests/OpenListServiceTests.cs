@@ -67,4 +67,24 @@ public class OpenListServiceTests
         Assert.Null(OpenListService.ParseRawUrl(Root("{\"data\":{\"raw_url\":\"  \"}}")));
         Assert.Null(OpenListService.ParseRawUrl(Root("{}")));
     }
+
+    // v1.4.54：登录响应畸形形状不抛错——data 非对象、token 非字符串/空白一律 null。
+    [Fact]
+    public void ParseLoginToken_Normal_ReturnsToken()
+    {
+        Assert.Equal("tok-abc",
+            OpenListService.ParseLoginToken(Root("{\"code\":200,\"message\":\"success\",\"data\":{\"token\":\"tok-abc\"}}")));
+    }
+
+    [Fact]
+    public void ParseLoginToken_MalformedShapes_ReturnNull()
+    {
+        Assert.Null(OpenListService.ParseLoginToken(Root("[]")));
+        Assert.Null(OpenListService.ParseLoginToken(Root("{\"data\":[]}")));
+        Assert.Null(OpenListService.ParseLoginToken(Root("{\"data\":{\"token\":123}}")));
+        Assert.Null(OpenListService.ParseLoginToken(Root("{\"data\":{\"token\":null}}")));
+        Assert.Null(OpenListService.ParseLoginToken(Root("{\"data\":{\"token\":\"  \"}}")));
+        Assert.Null(OpenListService.ParseLoginToken(Root("{\"data\":{}}")));
+        Assert.Null(OpenListService.ParseLoginToken(Root("{}")));
+    }
 }

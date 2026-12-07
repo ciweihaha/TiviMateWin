@@ -85,13 +85,29 @@ public sealed class OpenListService : IDisposable
             if (!res.IsSuccessStatusCode) return false;
             var text = await res.Content.ReadAsStringAsync(ct);
             using var doc = JsonDocument.Parse(text);
-            // OpenList 返回 {code:200, message:"success", data:{token:"..."}}
-            if (!doc.RootElement.TryGetProperty("data", out var data)) return false;
-            if (!data.TryGetProperty("token", out var tok)) return false;
-            _token = tok.GetString();
+            _token = ParseLoginToken(doc.RootElement);
             return !string.IsNullOrEmpty(_token);
         }
         catch { return false; }
+    }
+
+    /// <summary>从登录响应取 token（纯逻辑，供测试）：OpenList 返回
+    /// {code:200, message:"success", data:{token:"..."}}；形状对不上
+    ///（根/data 非对象、token 非字符串或空白）一律返回 null，不抛错——
+    /// v1.4.54：与 ParseListPage/ParseRawUrl 同类问题，旧实现直接在
+    /// LoginAsync 里 TryGetProperty/GetString，未判 ValueKind，data 非对象
+    /// 时 TryGetProperty、token 非字符串时 GetString 都会抛
+    /// InvalidOperationException（虽被外层 catch 兜住返回 false，但与本类
+    /// “失败返回空/不抛错”的约定不符，抽纯逻辑先判 ValueKind 再取字段）。</summary>
+    public static string? ParseLoginToken(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object) return null;
+        if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
+            return null;
+        if (!data.TryGetProperty("token", out var tok) || tok.ValueKind != JsonValueKind.String)
+            return null;
+        var token = tok.GetString();
+        return string.IsNullOrWhiteSpace(token) ? null : token;
     }
 
     // 带 token 的 POST：401 时重新登录一次再试；网络/解析失败返回 null（不抛错）

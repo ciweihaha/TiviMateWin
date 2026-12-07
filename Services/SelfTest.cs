@@ -741,6 +741,15 @@ public static class SelfTest
                     && OpenListService.ParseRawUrl(badDoc.RootElement) == null
                     ? "PASS OpenList畸形响应" : "FAIL OpenList畸形响应");
             }
+            // v1.4.54：登录 token 与更新 tag 非字符串形状不抛错、返回 null
+            using (var loginDoc = System.Text.Json.JsonDocument.Parse(
+                "{\"data\":{\"token\":123}}"))
+            {
+                lines.Add(OpenListService.ParseLoginToken(loginDoc.RootElement) == null
+                    && UpdateChecker.ParseLatestTag("{\"tag_name\":123}") == null
+                    && UpdateChecker.ParseLatestTag("{\"tag_name\":null}") == null
+                    ? "PASS 登录token/更新tag畸形形状" : "FAIL 登录token/更新tag畸形形状");
+            }
 
             // --- 播放测试（v1.4.16：连续播 30 秒，覆盖 18 秒停播问题） ---
             // 裸 libvlc 在这条 SCF 流上播完一个 HLS 窗口就停（CI 实测约 22 秒停，
