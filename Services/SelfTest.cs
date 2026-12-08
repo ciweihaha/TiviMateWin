@@ -405,6 +405,12 @@ public static class SelfTest
                 ? "PASS Logo SVG光栅化-40px缩略图" : "FAIL Logo SVG光栅化-40px缩略图");
             var svgBad = LogoService.Decode(System.Text.Encoding.UTF8.GetBytes("<svg><unclosed>"));
             lines.Add(svgBad == null ? "PASS Logo SVG光栅化-损坏文件返回空" : "FAIL Logo SVG光栅化-损坏文件返回空");
+            // v1.4.56：极端长宽比 SVG 渲染面封顶——1×10000 旧算法 80×800000（约 244MB），现高 ≤800；
+            // 正常台标 100×50 仍是 80×40，与旧实现一致。
+            var extreme = SvgRenderSize.Compute(1, 10000);
+            var normal = SvgRenderSize.Compute(100, 50);
+            lines.Add(extreme.Height <= SvgRenderSize.MaxRenderHeight && normal is (80, 40, _)
+                ? "PASS Logo SVG渲染尺寸-极端封顶/正常不变" : "FAIL Logo SVG渲染尺寸-极端封顶/正常不变");
 
             // --- 缓存读写（隔离目录，不污染真实缓存） ---
             var testCacheDir = Path.Combine(Path.GetTempPath(), "tivimate_cache_selftest");

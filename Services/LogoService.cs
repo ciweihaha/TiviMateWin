@@ -241,13 +241,15 @@ public static class LogoService
             if (picture == null) return null;
             var rect = picture.CullRect;
             if (rect.Width <= 0 || rect.Height <= 0) return null;
-            const int renderWidth = 80;
-            var scale = renderWidth / rect.Width;
-            var renderHeight = Math.Max(1, (int)Math.Round(rect.Height * scale));
+            // v1.4.56：渲染尺寸走 SvgRenderSize——极端长宽比（如 1×10000）
+            // 旧算法会建 80×800000 的渲染面（约 244MB），现按高 800px 上限等比缩小；
+            // SKSurface.Create 分配失败返回 null（不抛错），判空后回落到 BitmapImage 直解。
+            var (renderWidth, renderHeight, scale) = SvgRenderSize.Compute(rect.Width, rect.Height);
             using var surface = SKSurface.Create(new SKImageInfo(renderWidth, renderHeight));
+            if (surface is null) return null;
             var canvas = surface.Canvas;
             canvas.Clear(SKColors.Transparent);
-            canvas.Scale((float)scale);
+            canvas.Scale(scale);
             canvas.DrawPicture(picture);
             canvas.Flush();
             using var image = surface.Snapshot();
