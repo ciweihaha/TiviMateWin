@@ -248,4 +248,114 @@ public class LiveSubtitlePipelineTests
         Assert.True(sw.ElapsedMilliseconds < 2000, $"空闲 Dispose 用了 {sw.ElapsedMilliseconds}ms");
         pipeline.Dispose();
     }
+
+    /// <summary>v1.4.58：听写级单窗抛错只跳过当窗，不杀循环——旧逻辑外层 try 包住整个
+    /// foreach，第一窗抛错后听写级永久停摆，后面的窗再也出不了字幕。假听写第一窗
+    /// 抛错、之后正常：第二窗的字幕必须照常出来。</summary>
+    [Fact]
+    public async Task TranscribeItemThrows_FirstWindowSkipped_NextWindowStillProcessed()
+    {
+        var emitted = new List<LiveSubtitleLine>();
+        var calls = 0;
+        var pipeline = new LiveSubtitlePipeline(
+            transcribe: (_, _) =>
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                    throw new InvalidOperationException("fake transcribe boom");
+                return Task.FromResult<string?>("hello world");
+            },
+            translate: (text, _) => Task.FromResult<string?>("你好世界"));
+        pipeline.SubtitleReady += line =>
+        {
+            lock (emitted) emitted.Add(line);
+        };
+        pipeline.Start();
+        pipeline.EnqueueWindow(LoudWindow());
+        await Task.Delay(500); // 让第一窗走完抛错路径
+        pipeline.EnqueueWindow(LoudWindow());
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (true)
+        {
+            lock (emitted) { if (emitted.Count >= 1) break; }
+            if (DateTime.UtcNow > deadline) break;
+            await Task.Delay(10);
+        }
+        pipeline.Stop();
+        Assert.Equal(2, calls);
+        Assert.Single(emitted);
+        Assert.Equal("hello world", emitted[0].English);
+        Assert.Equal("你好世界", emitted[0].Chinese);
+    }
+
+    /// <summary>v1.4.58：翻译级单窗抛错只跳过当窗，不杀循环——假翻译第一窗抛错、
+    /// 之后正常：第二窗的字幕必须照常出来。</summary>
+    [Fact]
+    public async Task TranslateItemThrows_FirstWindowSkipped_NextWindowStillProcessed()
+    {
+        var emitted = new List<LiveSubtitleLine>();
+        var calls = 0;
+        var pipeline = new LiveSubtitlePipeline(
+            transcribe: (_, _) => Task.FromResult<string?>("hello world"),
+            translate: (_, _) =>
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                    throw new InvalidOperationException("fake translate boom");
+                return Task.FromResult<string?>("你好世界");
+            });
+        pipeline.SubtitleReady += line =>
+        {
+            lock (emitted) emitted.Add(line);
+        };
+        pipeline.Start();
+        pipeline.EnqueueWindow(LoudWindow());
+        await Task.Delay(500); // 让第一窗走完抛错路径
+        pipeline.EnqueueWindow(LoudWindow());
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (true)
+        {
+            lock (emitted) { if (emitted.Count >= 1) break; }
+            if (DateTime.UtcNow > deadline) break;
+            await Task.Delay(10);
+        }
+        pipeline.Stop();
+        Assert.Equal(2, calls);
+        Assert.Single(emitted);
+        Assert.Equal("hello world", emitted[0].English);
+        Assert.Equal("你好世界", emitted[0].Chinese);
+    }
+
+    /// <summary>v1.4.58：订阅方回调抛错（如主窗口 Dispatcher 已关时 BeginInvoke 抛
+    /// InvalidOperationException）只丢当窗字幕，不杀翻译级循环——第一窗的回调抛错、
+    /// 第二窗的回调正常收：第二条字幕必须照常出来。</summary>
+    [Fact]
+    public async Task SubscriberThrows_FirstWindowSkipped_NextWindowStillEmitted()
+    {
+        var emitted = new List<LiveSubtitleLine>();
+        var invokes = 0;
+        var pipeline = new LiveSubtitlePipeline(
+            transcribe: (_, _) => Task.FromResult<string?>("hello world"),
+            translate: (text, _) => Task.FromResult<string?>("你好世界"));
+        pipeline.SubtitleReady += line =>
+        {
+            if (Interlocked.Increment(ref invokes) == 1)
+                throw new InvalidOperationException("fake subscriber boom");
+            lock (emitted) emitted.Add(line);
+        };
+        pipeline.Start();
+        pipeline.EnqueueWindow(LoudWindow());
+        await Task.Delay(500); // 让第一窗走完抛错路径
+        pipeline.EnqueueWindow(LoudWindow());
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (true)
+        {
+            lock (emitted) { if (emitted.Count >= 1) break; }
+            if (DateTime.UtcNow > deadline) break;
+            await Task.Delay(10);
+        }
+        pipeline.Stop();
+        Assert.Equal(2, invokes);
+        Assert.Single(emitted);
+        Assert.Equal("hello world", emitted[0].English);
+        Assert.Equal("你好世界", emitted[0].Chinese);
+    }
 }

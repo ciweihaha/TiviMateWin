@@ -128,22 +128,23 @@ public sealed class LiveSubtitlePipeline : IDisposable
             await foreach (var item in _transcribeChannel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
             {
                 if (ct.IsCancellationRequested) return;
-                if (_isSilent(item.Window)) continue;
-                var sw = Stopwatch.StartNew();
-                var english = await _transcribe(item.Window, ct).ConfigureAwait(false);
-                sw.Stop();
-                LastTranscribeMs = sw.ElapsedMilliseconds;
-                if (string.IsNullOrWhiteSpace(english)) continue;
-                // 整窗只是非语音标记（如 "(upbeat music)"）：不显示、不翻译。
-                if (LiveSubtitleChunker.IsNonSpeechMarker(english)) continue;
-                Interlocked.Increment(ref _transcribed);
-                // v1.4.38：停了就不往翻译级送——否则 Stop 后在途的窗还会继续翻译、
-                // 在 Dispose 之后才发出字幕。
-                if (ct.IsCancellationRequested) return;
-                if (_translateChannel.Reader.Count >= QueueCapacity)
-                    Interlocked.Increment(ref _dropped);
-                _translateChannel.Writer.TryWrite(new TranslateItem(
-                    item.Seq, english, item.EnqueuedAt, sw.ElapsedMilliseconds));
+                try
+                {
+                    await TranscribeItemAsync(item, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // 停止：正常退出。
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    // v1.4.58：单窗失败只记日志、当窗跳过，不杀整级循环——旧逻辑里
+                    // 外层 try 包住整个 foreach，任一窗抛错（如订阅方回调异常）
+                    // 都会让听写级永久停摆，后面的窗再也出不了字幕，与“当窗跳过”
+                    // 的约定不符。
+                    AppLog.Error($"live subtitle transcribe stage item failed, window skipped: {ex.Message}");
+                }
             }
         }
         catch (OperationCanceledException)
@@ -156,6 +157,28 @@ public sealed class LiveSubtitlePipeline : IDisposable
         }
     }
 
+    /// <summary>听写一级的一窗（TranscribeLoopAsync 内联出来，便于单窗失败隔离）：
+    /// 静音窗跳过；听写出英文后送翻译级（停了就不送）。</summary>
+    private async Task TranscribeItemAsync(TranscribeItem item, CancellationToken ct)
+    {
+        if (_isSilent(item.Window)) return;
+        var sw = Stopwatch.StartNew();
+        var english = await _transcribe(item.Window, ct).ConfigureAwait(false);
+        sw.Stop();
+        LastTranscribeMs = sw.ElapsedMilliseconds;
+        if (string.IsNullOrWhiteSpace(english)) return;
+        // 整窗只是非语音标记（如 "(upbeat music)"）：不显示、不翻译。
+        if (LiveSubtitleChunker.IsNonSpeechMarker(english)) return;
+        Interlocked.Increment(ref _transcribed);
+        // v1.4.38：停了就不往翻译级送——否则 Stop 后在途的窗还会继续翻译、
+        // 在 Dispose 之后才发出字幕。
+        if (ct.IsCancellationRequested) return;
+        if (_translateChannel.Reader.Count >= QueueCapacity)
+            Interlocked.Increment(ref _dropped);
+        _translateChannel.Writer.TryWrite(new TranslateItem(
+            item.Seq, english, item.EnqueuedAt, sw.ElapsedMilliseconds));
+    }
+
     private async Task TranslateLoopAsync(CancellationToken ct)
     {
         try
@@ -163,20 +186,21 @@ public sealed class LiveSubtitlePipeline : IDisposable
             await foreach (var item in _translateChannel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
             {
                 if (ct.IsCancellationRequested) return;
-                var sw = Stopwatch.StartNew();
-                var chinese = await _translate(item.English, ct).ConfigureAwait(false);
-                sw.Stop();
-                LastTranslateMs = sw.ElapsedMilliseconds;
-                // v1.4.38：停了就不出字幕——在途翻译回来时服务可能已经停了，
-                // 这行字幕再发出去就是关字幕后还飘字。
-                if (ct.IsCancellationRequested) return;
-                Interlocked.Increment(ref _translated);
-                LastEndToEndMs = (long)(DateTimeOffset.UtcNow - item.EnqueuedAt).TotalMilliseconds;
-                SubtitleReady?.Invoke(new LiveSubtitleLine(
-                    item.English, chinese ?? item.English, DateTimeOffset.UtcNow));
-                AppLog.Info($"live subtitle: [{item.English}] => [{chinese ?? item.English}]");
-                AppLog.Info($"live subtitle: transcribe {item.TranscribeMs}ms " +
-                            $"translate {LastTranslateMs}ms end-to-end {LastEndToEndMs}ms");
+                try
+                {
+                    await TranslateItemAsync(item, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // 停止：正常退出。
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    // v1.4.58：与听写级同理——单窗失败（翻译抛错、订阅方回调抛错）
+                    // 只记日志、当窗跳过，不杀翻译级循环。
+                    AppLog.Error($"live subtitle translate stage item failed, window skipped: {ex.Message}");
+                }
             }
         }
         catch (OperationCanceledException)
@@ -187,6 +211,26 @@ public sealed class LiveSubtitlePipeline : IDisposable
         {
             AppLog.Error($"live subtitle translate stage failed: {ex.Message}");
         }
+    }
+
+    /// <summary>翻译一级的一窗（TranslateLoopAsync 内联出来，便于单窗失败隔离）：
+    /// 翻译后出字幕（停了就不出，免得关字幕后还飘字）。</summary>
+    private async Task TranslateItemAsync(TranslateItem item, CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        var chinese = await _translate(item.English, ct).ConfigureAwait(false);
+        sw.Stop();
+        LastTranslateMs = sw.ElapsedMilliseconds;
+        // v1.4.38：停了就不出字幕——在途翻译回来时服务可能已经停了，
+        // 这行字幕再发出去就是关字幕后还飘字。
+        if (ct.IsCancellationRequested) return;
+        Interlocked.Increment(ref _translated);
+        LastEndToEndMs = (long)(DateTimeOffset.UtcNow - item.EnqueuedAt).TotalMilliseconds;
+        SubtitleReady?.Invoke(new LiveSubtitleLine(
+            item.English, chinese ?? item.English, DateTimeOffset.UtcNow));
+        AppLog.Info($"live subtitle: [{item.English}] => [{chinese ?? item.English}]");
+        AppLog.Info($"live subtitle: transcribe {item.TranscribeMs}ms " +
+                    $"translate {LastTranslateMs}ms end-to-end {LastEndToEndMs}ms");
     }
 
     /// <summary>释放流水线：先停两级循环，等它们真正退出再释 CTS。

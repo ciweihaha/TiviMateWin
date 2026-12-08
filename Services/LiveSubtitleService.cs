@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Threading.Channels;
 using MediaPlayer = LibVLCSharp.Shared.MediaPlayer;
 
 namespace TiviMateWin.Services;
@@ -309,44 +310,22 @@ public sealed class LiveSubtitleService : IDisposable
                 while (reader.TryRead(out var pcm))
                 {
                     if (ct.IsCancellationRequested) return;
-                    _audioStartWall ??= DateTimeOffset.UtcNow;
-                    // PCM 是 48kHz 立体声 16 位
-                    var shorts = new short[pcm.Length / 2];
-                    Buffer.BlockCopy(pcm, 0, shorts, 0, pcm.Length);
-                    var mono = LiveSubtitleChunker.ResampleStereo48kToMono16k(shorts);
-                    var window = _chunker.Feed(mono);
-                    if (window is null) continue;
-                    // 窗计数 = 音频时钟：每出一窗即过去一窗长的音频（模型未就绪丢掉的窗也算）。
-                    Interlocked.Increment(ref _windowsCompleted);
-                    if (!_modelReady)
+                    try
                     {
-                        // 模型未就绪：直播追不上旧音频，直接丢窗，不积压。
-                        continue;
+                        await ProcessPcmChunkAsync(pcm, reader, ct).ConfigureAwait(false);
                     }
-                    if (!TranslationActive)
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
                     {
-                        // 本台不翻译（v1.4.33）：丢窗（不听写、不翻译、不出字幕），只记音频时钟；
-                        // 模型保持加载，切回英语台立刻恢复。
-                        continue;
+                        // 停止：正常退出。
+                        return;
                     }
-                    if (_serialMode)
+                    catch (Exception ex)
                     {
-                        // 串行：本循环里听写 → 翻译依次跑（期间 PCM 在有界队列里等，满了丢最旧）。
-                        var droppedStale = await ProcessWindowSerialAsync(window, DateTimeOffset.UtcNow, ct)
-                            .ConfigureAwait(false);
-                        if (droppedStale)
-                        {
-                            // 掉队已无法追回（堵住时通道丢过 PCM，音频时钟永久落后）：丢掉通道里
-                            // 积压的旧 PCM、清空切块器队列、音频时钟重同步到当前，从直播点重新开始。
-                            while (reader.TryRead(out _)) { }
-                            _chunker.Clear();
-                            _audioStartWall = null;
-                            _windowsCompleted = 0;
-                            AppLog.Info("live subtitle: resynced to live audio after stale drop");
-                        }
-                        continue;
+                        // v1.4.58：单窗失败只记日志、当窗跳过，不杀喂音频循环——
+                        // 旧逻辑里任一窗抛错（如订阅方回调异常）都会走到外层 catch、
+                        // 整个循环退出，实时字幕永久停摆，与“当窗跳过”的约定不符。
+                        AppLog.Error($"live subtitle pipeline window failed, skipped: {ex.Message}");
                     }
-                    _pipeline?.EnqueueWindow(window);
                 }
             }
         }
@@ -358,6 +337,50 @@ public sealed class LiveSubtitleService : IDisposable
         {
             AppLog.Error($"live subtitle pipeline failed: {ex.Message}");
         }
+    }
+
+    /// <summary>处理一块 PCM：重采样 → 切块 → 串行听写翻译 / 送流水线。
+    /// 从 PipelineLoopAsync 内联出来，便于单窗失败隔离（调用方包 try/catch）。</summary>
+    private async Task ProcessPcmChunkAsync(byte[] pcm, ChannelReader<byte[]> reader, CancellationToken ct)
+    {
+        _audioStartWall ??= DateTimeOffset.UtcNow;
+        // PCM 是 48kHz 立体声 16 位
+        var shorts = new short[pcm.Length / 2];
+        Buffer.BlockCopy(pcm, 0, shorts, 0, pcm.Length);
+        var mono = LiveSubtitleChunker.ResampleStereo48kToMono16k(shorts);
+        var window = _chunker.Feed(mono);
+        if (window is null) return;
+        // 窗计数 = 音频时钟：每出一窗即过去一窗长的音频（模型未就绪丢掉的窗也算）。
+        Interlocked.Increment(ref _windowsCompleted);
+        if (!_modelReady)
+        {
+            // 模型未就绪：直播追不上旧音频，直接丢窗，不积压。
+            return;
+        }
+        if (!TranslationActive)
+        {
+            // 本台不翻译（v1.4.33）：丢窗（不听写、不翻译、不出字幕），只记音频时钟；
+            // 模型保持加载，切回英语台立刻恢复。
+            return;
+        }
+        if (_serialMode)
+        {
+            // 串行：本循环里听写 → 翻译依次跑（期间 PCM 在有界队列里等，满了丢最旧）。
+            var droppedStale = await ProcessWindowSerialAsync(window, DateTimeOffset.UtcNow, ct)
+                .ConfigureAwait(false);
+            if (droppedStale)
+            {
+                // 掉队已无法追回（堵住时通道丢过 PCM，音频时钟永久落后）：丢掉通道里
+                // 积压的旧 PCM、清空切块器队列、音频时钟重同步到当前，从直播点重新开始。
+                while (reader.TryRead(out _)) { }
+                _chunker.Clear();
+                _audioStartWall = null;
+                _windowsCompleted = 0;
+                AppLog.Info("live subtitle: resynced to live audio after stale drop");
+            }
+            return;
+        }
+        _pipeline?.EnqueueWindow(window);
     }
 
     /// <summary>看门狗：每 30 秒记一次计数与当前阶段；串行卡在听写/翻译里、或喂音频循环已死，
