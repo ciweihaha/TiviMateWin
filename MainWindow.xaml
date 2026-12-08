@@ -481,6 +481,10 @@
                     <TextBlock x:Name="NowPlaying" Text="未播放" Foreground="{DynamicResource EpgSubFgBrush}" FontSize="13"
                                TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                DockPanel.Dock="Left" MaxWidth="280"/>
+                    <Button x:Name="UpdateBadge" Content="发现新版本" Height="24" Padding="10,0" Margin="10,0,0,0"
+                            Background="#FF4FA3E3" Foreground="White" BorderThickness="0" Cursor="Hand"
+                            Click="UpdateBadge_Click" Visibility="Collapsed" DockPanel.Dock="Left"
+                            ToolTip="有新版本，点开设置查看/下载"/>
                     <Grid VerticalAlignment="Center" Margin="14,0,0,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>

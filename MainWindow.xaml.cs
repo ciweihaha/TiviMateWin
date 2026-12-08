@@ -775,6 +775,7 @@ public partial class MainWindow : Window
         _epgRefreshTimer.Start();         // EPG 每分钟刷新本地正在播放显示（V1.4）
         await LoadPlaylistAsync(false, _netCts.Token);   // F6(c)：初始加载改传 _netCts.Token，不再传 CancellationToken.None；缓存优先秒开，再后台刷新
         ChannelList.Focus();              // 启动焦点给频道列表（否则默认落在搜索框，方向键失效）
+        _ = CheckUpdateOnStartupAsync();   // v1.4.57：启动时自动检测更新（开关开着才查；后台跑，不卡启动）
     }
 
     private async Task EnsureEngineAsync()
@@ -2707,6 +2708,40 @@ public partial class MainWindow : Window
     }
 
     private void BtnFull_Click(object sender, RoutedEventArgs e) => ToggleFullscreen();
+
+    /// <summary>启动时自动检测更新（v1.4.57）：开关开着才查；后台跑，不卡启动；
+    /// 有新版才在状态栏露个提示（不弹框、不抢焦点、不自动下载）；已是最新或查失败都安静。</summary>
+    private async Task CheckUpdateOnStartupAsync()
+    {
+        if (!UpdateChecker.ShouldAutoCheck(_config.AutoCheckUpdate)) return;
+        UpdateChecker.CheckResult result;
+        try
+        {
+            var current = AppVersion.Display(AppVersion.Current);
+            result = await UpdateChecker.CheckAsync(current).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // 自动检测失败不打扰用户，只记日志（手动“检查更新”仍可用）。
+            AppLog.Error($"auto update check failed: {ex.Message}");
+            return;
+        }
+        if (_closing || !IsLoaded) return;
+        if (!UpdateChecker.ShouldShowUpdateBadge(_config.AutoCheckUpdate, result)) return;
+        await Dispatcher.BeginInvoke(() =>
+        {
+            if (_closing || !IsLoaded) return;
+            UpdateBadge.Content = $"发现新版本 {result.LatestTag}";
+            UpdateBadge.Visibility = Visibility.Visible;
+            AppLog.Info($"auto update check: new version {result.LatestTag} available");
+        });
+    }
+
+    /// <summary>状态栏“发现新版本”提示（v1.4.57）：点开设置，手动“检查更新”会再次确认并给出下载按钮。</summary>
+    private void UpdateBadge_Click(object sender, RoutedEventArgs e)
+    {
+        BtnSettings_Click(sender, e);
+    }
 
     private void BtnSettings_Click(object sender, RoutedEventArgs e)
     {

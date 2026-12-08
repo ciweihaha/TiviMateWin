@@ -30,6 +30,10 @@ public class AppConfig
     public bool VlcVerbose { get; set; } = false;     // LibVLC 详细日志开关（诊断用，写 vlc-log.txt）
     public bool UseLocalProxy { get; set; } = true;  // 本地代理开关（默认开）：10809 在监听时 LibVLC 的 HTTP 走本机代理（笔记本直连太慢时用）；关了就永远直连
 
+    // 启动时自动检测更新（v1.4.57）：默认开；只检测、不自动下载安装，
+    // 有新版时在状态栏提示（不弹框、不抢焦点）。
+    public bool AutoCheckUpdate { get; set; } = UpdateChecker.DefaultAutoCheckUpdate;
+
     // 直播实时字幕（听写+翻译）：默认关；模型不塞进应用，调本机 Ollama。
     public bool LiveSubtitleEnabled { get; set; } = false;
     // 直播实时字幕翻译范围（v1.4.33）：Off=关闭 / EnglishOnly=仅英语台（默认）/ All=全部台。

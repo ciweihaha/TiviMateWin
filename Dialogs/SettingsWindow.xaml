@@ -30,6 +30,9 @@
                 </StackPanel>
                 <TextBlock x:Name="UpdateResultText" Text="" Foreground="#FF7A8896" FontSize="11" Margin="0,6,0,12"
                            TextWrapping="Wrap"/>
+                <CheckBox x:Name="AutoCheckUpdateChk" Content="启动时自动检测更新" Foreground="#FFB9C4CE"
+                          FontSize="12" Margin="0,4,0,2"/>
+                <TextBlock Text="只检测、不自动下载安装；有新版时在状态栏提示" Foreground="#FF7A8896" FontSize="11" Margin="0,0,0,12"/>
 
                 <!-- 网络缓存 -->
                 <TextBlock Text="网络缓存（毫秒）" Foreground="#FFB9C4CE" FontSize="12" Margin="0,4,0,4"/>

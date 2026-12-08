@@ -27,6 +27,9 @@ public partial class SettingsWindow : Window
         // v1.4.35：版本一眼能看到（用户不知道自己在用哪个版本）。
         VersionText.Text = "当前版本 " + AppVersion.Display(AppVersion.Current);
 
+        // v1.4.57：启动时自动检测更新（默认开）。
+        AutoCheckUpdateChk.IsChecked = config.AutoCheckUpdate;
+
         // 网络缓存
         CacheSlider.Value = config.NetworkCache;
         CacheValue.Text = $"{config.NetworkCache} ms";
@@ -209,6 +212,9 @@ public partial class SettingsWindow : Window
     {
         _config.NetworkCache = (int)CacheSlider.Value;
         _config.HardwareDecode = HwDecodeChk.IsChecked == true;
+
+        // v1.4.57：启动时自动检测更新。
+        _config.AutoCheckUpdate = AutoCheckUpdateChk.IsChecked == true;
 
         _config.AspectRatio = (AspectCombo.SelectedItem as ComboBoxItem)?.Content?.ToString() switch
         {

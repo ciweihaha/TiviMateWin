@@ -15,6 +15,17 @@ public static class UpdateChecker
     public const string RepoName = "TiviMateWin";
     public const string AssetName = "TiviMateWin-win-x64.zip";
 
+    /// <summary>启动时自动检测更新的默认开关（v1.4.57）：默认开；AppConfig 用它做初始值。</summary>
+    public const bool DefaultAutoCheckUpdate = true;
+
+    /// <summary>启动时是否跑自动检测（v1.4.57）：只看开关；关了就一次网络请求也不发。</summary>
+    public static bool ShouldAutoCheck(bool autoCheckUpdateEnabled) => autoCheckUpdateEnabled;
+
+    /// <summary>是否在状态栏露出“发现新版本”提示（v1.4.57）：开关开着、且查到了新版才露；
+    /// 开关关着时就算传进来一个有新版的结果也不露（启动不检测就不会有结果，防御性再判一次）。</summary>
+    public static bool ShouldShowUpdateBadge(bool autoCheckUpdateEnabled, CheckResult result) =>
+        autoCheckUpdateEnabled && result.IsUpdateAvailable;
+
     /// <summary>GitHub API：最新 release（含 tag_name）。</summary>
     public const string ApiUrl = "https://api.github.com/repos/ciweihaha/TiviMateWin/releases/latest";
     private const string GhProxyApiUrl = "https://gh-proxy.com/https://api.github.com/repos/ciweihaha/TiviMateWin/releases/latest";
