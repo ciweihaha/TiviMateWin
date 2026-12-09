@@ -133,6 +133,87 @@ public class StreamRecoveryTests
         Assert.NotNull(r.Error);
     }
 
+    // v1.4.59：主播放列表跟随——多码率源先返回主清单，里面第一条 URI 是 variant
+    // 清单地址、不是分片；旧实现直接把它当分片探，variant 清单文本 200 + 字节数
+    // 会谎报“分片能下”，秒断诊断被误导。
+    [Fact]
+    public void IsMasterPlaylist_MasterPlaylist_True()
+    {
+        const string master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720\n720p.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\n360p.m3u8\n";
+        Assert.True(HlsSegmentProbe.IsMasterPlaylist(master));
+    }
+
+    [Fact]
+    public void IsMasterPlaylist_MediaPlaylist_False()
+    {
+        const string media = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:5.36,\nhttps://cdn.example.com/a/1.ts\n";
+        Assert.False(HlsSegmentProbe.IsMasterPlaylist(media));
+        Assert.False(HlsSegmentProbe.IsMasterPlaylist(""));
+        Assert.False(HlsSegmentProbe.IsMasterPlaylist("   \n\n  "));
+    }
+
+    [Fact]
+    public async Task ProbeFirstSegmentAsync_MasterPlaylist_FollowsVariantToSegment403()
+    {
+        const string master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720\nhttps://cdn.example.com/720p.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nhttps://cdn.example.com/360p.m3u8\n";
+        const string media = "#EXTM3U\n#EXTINF:5.36,\nhttps://cdn.example.com/a/1.ts?svrtime=1\n";
+        var handler = new CannedHandler(req =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/master.m3u8")) return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(master) };
+            if (path.EndsWith("/720p.m3u8")) return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(media) };
+            return new HttpResponseMessage(HttpStatusCode.Forbidden) { Content = new StringContent("<html>forbidden</html>") };
+        });
+        using var http = new HttpClient(handler);
+        var r = await HlsSegmentProbe.ProbeFirstSegmentAsync(http, "https://relay.example.com/ysp/master.m3u8", CancellationToken.None);
+        Assert.Equal(200, r.PlaylistStatus);
+        // 关键：报的是真实分片的 403，而不是 variant 清单的 200。
+        Assert.Equal(403, r.SegmentStatus);
+        Assert.Null(r.Error);
+        Assert.EndsWith("/a/1.ts?svrtime=1", r.SegmentUrl);
+    }
+
+    [Fact]
+    public async Task ProbeFirstSegmentAsync_MasterPlaylist_RelativeVariant_ResolvedAgainstVariant()
+    {
+        const string master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2500000\n720p.m3u8\n";
+        const string media = "#EXTM3U\n#EXTINF:5.0,\nseg-1.ts\n";
+        var segBytes = new byte[500];
+        segBytes[0] = 0x47;
+        var handler = new CannedHandler(req =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/master.m3u8")) return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(master) };
+            if (path.EndsWith("/720p.m3u8")) return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(media) };
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(segBytes) };
+        });
+        using var http = new HttpClient(handler);
+        var r = await HlsSegmentProbe.ProbeFirstSegmentAsync(http, "https://relay.example.com/ysp/master.m3u8", CancellationToken.None);
+        Assert.Equal(200, r.PlaylistStatus);
+        Assert.Equal(200, r.SegmentStatus);
+        Assert.Equal(500, r.SegmentBytes);
+        // 相对分片按 variant 清单地址解析，而不是按主清单地址。
+        Assert.Equal("https://relay.example.com/ysp/seg-1.ts", r.SegmentUrl);
+    }
+
+    [Fact]
+    public async Task ProbeFirstSegmentAsync_MasterPlaylist_Variant404_ReportsError()
+    {
+        const string master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2500000\nhttps://cdn.example.com/720p.m3u8\n";
+        var handler = new CannedHandler(req =>
+        {
+            if (req.RequestUri!.AbsolutePath.EndsWith("/master.m3u8"))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(master) };
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        using var http = new HttpClient(handler);
+        var r = await HlsSegmentProbe.ProbeFirstSegmentAsync(http, "https://relay.example.com/ysp/master.m3u8", CancellationToken.None);
+        Assert.Equal(200, r.PlaylistStatus);
+        Assert.Null(r.SegmentStatus);
+        Assert.Null(r.SegmentUrl);
+        Assert.Contains("variant", r.Error);
+    }
+
     // v1.4.46：触顶日志去重——看门狗每 8 秒调一次、错误事件可连发，
     // 同频道 10 分钟内只记一条，换频道或过 10 分钟才再记。
     [Fact]

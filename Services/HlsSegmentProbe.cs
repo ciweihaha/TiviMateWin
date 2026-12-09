@@ -43,22 +43,51 @@ public static class HlsSegmentProbe
         return false;
     }
 
+    /// <summary>是否主播放列表（多码率）：含 #EXT-X-STREAM-INF 行时，清单里的 URI 是
+    /// variant 清单地址、不是分片；探针必须先跟到媒体清单再取分片，否则会把 variant
+    /// 清单文本当成“分片 200 + 若干字节”报上去，秒断诊断被误导。</summary>
+    public static bool IsMasterPlaylist(string playlistText)
+    {
+        if (string.IsNullOrWhiteSpace(playlistText)) return false;
+        foreach (var raw in playlistText.Split('\n'))
+        {
+            var line = raw.Trim();
+            if (line.StartsWith("#EXT-X-STREAM-INF", StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
     public static async Task<ProbeResult> ProbeFirstSegmentAsync(HttpClient http, string m3u8Url, CancellationToken ct)
     {
         try
         {
-            using var plCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            plCts.CancelAfter(TimeSpan.FromSeconds(15));
-            string playlist;
-            int? plStatus;
-            using (var resp = await http.GetAsync(m3u8Url, HttpCompletionOption.ResponseHeadersRead, plCts.Token))
+            // v1.4.59：主播放列表跟随——多码率源先返回主清单，里面第一条 URI 是
+            // variant 清单地址、不是分片；旧实现直接把它当分片探，清单文本 200 +
+            // 字节数会谎报“分片能下”。最多跟 2 跳（主 → variant → variant）。
+            var playlistUrl = m3u8Url;
+            int? plStatus = null;
+            string playlist = "";
+            for (var hop = 0; hop <= 2; hop++)
             {
-                plStatus = (int)resp.StatusCode;
-                if (!resp.IsSuccessStatusCode)
-                    return new ProbeResult(plStatus, null, 0, 0, $"playlist HTTP {(int)resp.StatusCode}", null);
-                playlist = await resp.Content.ReadAsStringAsync(plCts.Token);
+                using var plCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                plCts.CancelAfter(TimeSpan.FromSeconds(15));
+                using (var resp = await http.GetAsync(playlistUrl, HttpCompletionOption.ResponseHeadersRead, plCts.Token))
+                {
+                    var status = (int)resp.StatusCode;
+                    plStatus ??= status;
+                    if (!resp.IsSuccessStatusCode)
+                        return new ProbeResult(plStatus, null, 0, 0,
+                            hop == 0 ? $"playlist HTTP {status}" : $"variant playlist HTTP {status}", null);
+                    playlist = await resp.Content.ReadAsStringAsync(plCts.Token);
+                }
+                if (!IsMasterPlaylist(playlist)) break;
+                if (hop == 2)
+                    return new ProbeResult(plStatus, null, 0, 0, "主播放列表嵌套过深（超过 2 跳）", null);
+                if (!TryGetFirstSegmentUrl(playlist, playlistUrl, out var variantUrl))
+                    return new ProbeResult(plStatus, null, 0, 0, "主播放列表里没有 variant 地址", null);
+                playlistUrl = variantUrl;
             }
-            if (!TryGetFirstSegmentUrl(playlist, m3u8Url, out var segUrl))
+            if (!TryGetFirstSegmentUrl(playlist, playlistUrl, out var segUrl))
                 return new ProbeResult(plStatus, null, 0, 0, "playlist 里没有分片地址", null);
             var sw = System.Diagnostics.Stopwatch.StartNew();
             try
