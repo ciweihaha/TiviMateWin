@@ -96,6 +96,22 @@ public class ChannelSearchTests
         Assert.True(ChannelSearch.Matches("CCTV15 音乐", "央视频道", 15, "CCTV15"));
     }
 
+    // v1.4.60：编号带前导零的写法（CCTV01 / CCTV-05 / 央视01套）与源里台名带
+    // 前导零（CCTV-01 综合）都应认——旧实现编号原样查表，"01" 不在表里别名展开
+    // 返回 null、字面判定也对不上，整台搜不到（数字键与纯数字搜索早已认前导零）。
+    [Fact]
+    public void CctvAlias_LeadingZeroNumber_Matches()
+    {
+        Assert.True(ChannelSearch.Matches("CCTV综合", "央视频道", 1, "CCTV01"));
+        Assert.True(ChannelSearch.Matches("CCTV体育", "央视频道", 5, "CCTV-05"));
+        Assert.True(ChannelSearch.Matches("CCTV综合", "央视频道", 1, "央视01套"));
+        Assert.True(ChannelSearch.Matches("CCTV-01 综合", "央视频道", 1, "CCTV1"));
+        Assert.True(ChannelSearch.Matches("CCTV05 体育", "央视频道", 5, "CCTV5"));
+        // 防串不变：CCTV01 不能串到 CCTV15，CCTV05 不能串到 5+
+        Assert.False(ChannelSearch.Matches("CCTV15 音乐", "央视频道", 15, "CCTV01"));
+        Assert.False(ChannelSearch.Matches("CCTV体育赛事", "央视频道", 6, "CCTV05"));
+    }
+
     [Fact]
     public void CctvAlias_NonCctv_ReturnsNull()
     {

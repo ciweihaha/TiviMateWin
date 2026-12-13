@@ -240,6 +240,14 @@ public static class SelfTest
             lines.Add(MainWindow.ExtractEpgUrl("#EXTM3U x-tvg-url=\"http://x\" url-tvg=\"http://epg.example.com/epg.xml\"\n#EXTINF:-1,A\nhttp://a.m3u8") == "http://epg.example.com/epg.xml"
                 ? "PASS EPG源提取-两者都有url-tvg优先" : "FAIL EPG源提取-两者都有url-tvg优先");
 
+            // --- EPG 源地址提取（v1.4.60）：单引号/等号空白/url-tvg 空回落 x-tvg-url ---
+            lines.Add(MainWindow.ExtractEpgUrl("#EXTM3U url-tvg='http://epg.example.com/epg.xml'\n#EXTINF:-1,A\nhttp://a.m3u8") == "http://epg.example.com/epg.xml"
+                ? "PASS EPG源提取-单引号值" : "FAIL EPG源提取-单引号值");
+            lines.Add(MainWindow.ExtractEpgUrl("#EXTM3U url-tvg = \"http://epg.example.com/epg.xml\"\n#EXTINF:-1,A\nhttp://a.m3u8") == "http://epg.example.com/epg.xml"
+                ? "PASS EPG源提取-等号两侧空白" : "FAIL EPG源提取-等号两侧空白");
+            lines.Add(MainWindow.ExtractEpgUrl("#EXTM3U url-tvg=\"\" x-tvg-url=\"http://epg.example.com/epg.xml\"\n#EXTINF:-1,A\nhttp://a.m3u8") == "http://epg.example.com/epg.xml"
+                ? "PASS EPG源提取-url-tvg空回落x-tvg-url" : "FAIL EPG源提取-url-tvg空回落x-tvg-url");
+
             // --- EPG 自动重抓判定（v1.4.32，纯逻辑） ---
             // 节目单只在加载播放列表时抓一次，之后只重绘本地显示：每小时重抓、
             // 数据过期立即重抓、5 分钟内不重复发起。

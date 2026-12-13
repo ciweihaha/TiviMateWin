@@ -2902,56 +2902,10 @@ public partial class MainWindow : Window
         SubtitleBar.Visibility = Visibility.Collapsed;
     }
 
-    /// <summary>从 M3U 头部解析 EPG 源地址（#EXTM3U url-tvg="..." 或 x-tvg-url="..."）；
-    /// v1.4.31：标准 M3U 属性名是 x-tvg-url，旧实现只认 url-tvg——直播源首行是
-    /// x-tvg-url 时解析返回 null，LoadEpgAsync 从不执行，节目单永远不显示。
-    /// 两者都有时 url-tvg 优先（历史行为不变）。</summary>
-    internal static string? ExtractEpgUrl(string m3uText)
-    {
-        try
-        {
-            // 深查第 10 轮：旧实现只看 Split('\n')[0]，清单首行是空行时
-            // （部分采集器输出带前导空行）url-tvg 永远取不到，EPG 静默缺失。
-            // 改为取首个非空行；M3uParser 同样跳过空行，口径一致。
-            // L6：用 IndexOf 逐行找首个非空行，不再对整个清单 Split（20MB 清单只为
-            // 取首行就切成行数组，M3uParser 还要再 Split 一次，纯属重复分配）。
-            string? firstLine = null;
-            var start = 0;
-            while (start <= m3uText.Length)
-            {
-                var nl = m3uText.IndexOf('\n', start);
-                var line = nl < 0 ? m3uText[start..] : m3uText[start..nl];
-                if (!string.IsNullOrWhiteSpace(line)) { firstLine = line; break; }
-                if (nl < 0) break;
-                start = nl + 1;
-            }
-            if (firstLine is null) return null;
-            var idx = firstLine.IndexOf("url-tvg=", StringComparison.OrdinalIgnoreCase);
-            var keyLen = 8;
-            if (idx < 0)
-            {
-                idx = firstLine.IndexOf("x-tvg-url=", StringComparison.OrdinalIgnoreCase);
-                keyLen = 10;
-            }
-            if (idx < 0) return null;
-            var rest = firstLine[(idx + keyLen)..].Trim();
-            if (rest.StartsWith('"'))
-            {
-                rest = rest[1..];
-                var end = rest.IndexOf('"');
-                if (end >= 0) rest = rest[..end];
-            }
-            else
-            {
-                // 深查第 22 轮：无引号写法（如 url-tvg=http://epg.xml x-tvg-url="..."）
-                // 旧代码把后随属性一并当成地址，拉取必失败；以空白截断。
-                var sp = rest.IndexOfAny(new[] { ' ', '\t' });
-                if (sp >= 0) rest = rest[..sp];
-            }
-            return rest.Trim().Length > 0 ? rest.Trim() : null;
-        }
-        catch { return null; }
-    }
+    /// <summary>从 M3U 头部解析 EPG 源地址（#EXTM3U url-tvg / x-tvg-url）；
+    /// v1.4.60 抽到 Services/EpgUrlExtractor 纯逻辑并补单引号/等号空白/空值回落，
+    /// 这里只转发（SelfTest 仍走这个入口）。</summary>
+    internal static string? ExtractEpgUrl(string m3uText) => EpgUrlExtractor.Extract(m3uText);
 
     /// <summary>加载 EPG 节目单（XMLTV）</summary>
     private async Task LoadEpgAsync(string url, CancellationToken ct)

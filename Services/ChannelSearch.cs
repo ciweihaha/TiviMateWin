@@ -73,6 +73,7 @@ public static class ChannelSearch
             else num = rest;
         }
         else return null;
+        if (num != null) num = NormalizeCctvNumber(num);
         return num != null && CctvNumberToName.TryGetValue(num, out var target) ? target : null;
     }
 
@@ -109,9 +110,20 @@ public static class ChannelSearch
             var rest = q["央视".Length..].Replace("套", "").Replace("台", "");
             num = ChineseNumeralToNumber.TryGetValue(rest, out var mapped) ? mapped : rest;
         }
+        if (num is not null) num = NormalizeCctvNumber(num);
         if (num is null || !CctvNumberToName.ContainsKey(num)) return false;
 
         var normalized = name.ToUpperInvariant().Replace(" ", "").Replace("-", "").Replace("·", "");
+        // v1.4.60：台名带前导零（CCTV-01 综合）与查询同口径归一——CCTV 后紧跟
+        // "0+数字" 时去掉那个 0（循环处理 CCTV001），否则 needle "CCTV1" 在
+        // "CCTV01综合" 里永远找不到。
+        for (var zi = 0; (zi = normalized.IndexOf("CCTV0", zi, StringComparison.Ordinal)) >= 0;)
+        {
+            if (zi + 5 < normalized.Length && char.IsDigit(normalized[zi + 5]))
+                normalized = normalized.Remove(zi + 4, 1); // 去掉后原地复查（CCTV001）
+            else
+                zi += 5;
+        }
         var needle = "CCTV" + num;
         var idx = 0;
         while ((idx = normalized.IndexOf(needle, idx, StringComparison.Ordinal)) >= 0)
@@ -123,5 +135,17 @@ public static class ChannelSearch
             idx++;
         }
         return false;
+    }
+
+    /// <summary>编号前导零归一（v1.4.60）："01"→"1"、"05+"→"5+"，与数字键/纯数字
+    /// 搜索按数值匹配的口径一致；非数字编号原样返回（查表自然落空）。</summary>
+    private static string NormalizeCctvNumber(string num)
+    {
+        var plus = num.EndsWith('+');
+        var digits = plus ? num[..^1] : num;
+        if (digits.Length == 0 || !digits.All(char.IsDigit)) return num;
+        var trimmed = digits.TrimStart('0');
+        if (trimmed.Length == 0) trimmed = "0";
+        return plus ? trimmed + "+" : trimmed;
     }
 }
