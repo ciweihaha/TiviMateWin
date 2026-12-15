@@ -11,7 +11,7 @@ public class LegacyDomainMigrationTests
     {
         Assert.Equal(
             "https://live.ciweihaha.dpdns.org/live.m3u",
-            AppConfig.MigrateLegacyDomain("https://live.ciweihaha.win/live.m3u"));
+            LegacyDomain.Migrate("https://live.ciweihaha.win/live.m3u"));
     }
 
     [Fact]
@@ -19,10 +19,10 @@ public class LegacyDomainMigrationTests
     {
         Assert.Equal(
             "https://live.ciweihaha.dpdns.org/live.m3u",
-            AppConfig.MigrateLegacyDomain("https://live.ciweihaha.dpdns.org/live.m3u"));
+            LegacyDomain.Migrate("https://live.ciweihaha.dpdns.org/live.m3u"));
         Assert.Equal(
             "https://example.com/live.m3u",
-            AppConfig.MigrateLegacyDomain("https://example.com/live.m3u"));
-        Assert.Equal("", AppConfig.MigrateLegacyDomain(""));
+            LegacyDomain.Migrate("https://example.com/live.m3u"));
+        Assert.Equal("", LegacyDomain.Migrate(""));
     }
 }

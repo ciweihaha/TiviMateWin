@@ -52,6 +52,7 @@
     <Compile Include="..\Services\M3uParser.cs" Link="M3uParser.cs" />
     <Compile Include="..\Services\OpenListService.cs" Link="OpenListService.cs" />
     <Compile Include="..\Models\ChannelItem.cs" Link="ChannelItem.cs" />
+    <Compile Include="..\Services\LegacyDomain.cs" Link="LegacyDomain.cs" />
   </ItemGroup>
 
 </Project>
