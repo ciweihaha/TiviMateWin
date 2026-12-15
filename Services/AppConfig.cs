@@ -270,6 +270,11 @@ public class AppConfig
     /// <summary>最近一次 Load 是否因读盘失败（IO/权限）返回默认配置；为 true 时下一次 Save 前须提示用户确认，避免用默认配置覆盖好文件。</summary>
     public static bool ReadFailurePending { get; private set; }
 
+    /// <summary>旧域名 ciweihaha.win 地址改写到新域名 ciweihaha.dpdns.org；其他地址原样返回。</summary>
+    public static string MigrateLegacyDomain(string url) =>
+        url.Replace(".ciweihaha.win", ".ciweihaha.dpdns.org")
+           .Replace("//ciweihaha.win", "//ciweihaha.dpdns.org");
+
     public static AppConfig Load()
     {
         LastLoadError = null;
@@ -332,6 +337,14 @@ public class AppConfig
                 p.Name ??= "";
                 p.Url ??= "";
             }
+            // 域名迁移（2026-12-15）：旧域名 ciweihaha.win 已过期，已存播放
+            // 列表/当前频道地址若在旧域名下，加载时改写到新域名
+            // ciweihaha.dpdns.org（子域名与路径不变），下次 Save 落盘；
+            // 用户自己的其他地址不动。本应用无内置默认播放列表。
+            foreach (var p in cfg.Playlists)
+                p.Url = MigrateLegacyDomain(p.Url);
+            if (!string.IsNullOrEmpty(cfg.ActiveChannelUrl))
+                cfg.ActiveChannelUrl = MigrateLegacyDomain(cfg.ActiveChannelUrl);
             cfg.Favorites.RemoveAll(s => s is null);
             cfg.HiddenChannels.RemoveAll(s => s is null);
             // 纵深防御：已落盘的旧配置若含 password= 的 URL，加载时同样剥离，
