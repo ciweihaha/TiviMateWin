@@ -106,7 +106,8 @@ public sealed class AzureTranslator : IFreeApiTranslator
             request.Content = new StringContent(BuildRequestBody(english), Encoding.UTF8, "application/json");
             using var response = await _http.SendAsync(request, timeout.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode) return null;
-            var json = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+            var json = await CappedHttp.ReadTextCappedAsync(response.Content, 64 * 1024, timeout.Token).ConfigureAwait(false);
+            if (json is null) return null;
             var translated = ParseTranslatedText(json);
             if (translated is null) return null;
 

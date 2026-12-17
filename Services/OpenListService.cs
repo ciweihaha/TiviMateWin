@@ -83,7 +83,8 @@ public sealed class OpenListService : IDisposable
                 Encoding.UTF8, "application/json");
             using var res = await _http.SendAsync(req, ct);
             if (!res.IsSuccessStatusCode) return false;
-            var text = await res.Content.ReadAsStringAsync(ct);
+            var text = await CappedHttp.ReadTextCappedAsync(res.Content, 64 * 1024, ct);
+            if (text is null) return false;
             using var doc = JsonDocument.Parse(text);
             _token = ParseLoginToken(doc.RootElement);
             return !string.IsNullOrEmpty(_token);
@@ -134,7 +135,8 @@ public sealed class OpenListService : IDisposable
                 return null;
             }
             if (!res.IsSuccessStatusCode) return null;
-            var text = await res.Content.ReadAsStringAsync(ct);
+            var text = await CappedHttp.ReadTextCappedAsync(res.Content, 8 * 1024 * 1024, ct);
+            if (text is null) return null;
             return JsonDocument.Parse(text);   // 调用方负责 Dispose
         }
         catch { return null; }

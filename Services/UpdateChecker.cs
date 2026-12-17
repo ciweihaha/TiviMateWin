@@ -103,7 +103,10 @@ public static class UpdateChecker
             {
                 using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 attempt.CancelAfter(TimeSpan.FromSeconds(CheckTimeoutSeconds));
-                var json = await CheckClient.GetStringAsync(url, attempt.Token).ConfigureAwait(false);
+                using var resp = await CheckClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, attempt.Token).ConfigureAwait(false);
+                resp.EnsureSuccessStatusCode();
+                var json = await CappedHttp.ReadTextCappedAsync(resp.Content, 256 * 1024, attempt.Token).ConfigureAwait(false);
+                if (json is null) continue;
                 var tag = ParseLatestTag(json);
                 if (tag is null) continue;
                 return new CheckResult(tag, IsNewer(currentDisplay, tag), null);

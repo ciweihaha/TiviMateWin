@@ -78,7 +78,7 @@ public static class HlsSegmentProbe
                     if (!resp.IsSuccessStatusCode)
                         return new ProbeResult(plStatus, null, 0, 0,
                             hop == 0 ? $"playlist HTTP {status}" : $"variant playlist HTTP {status}", null);
-                    playlist = await resp.Content.ReadAsStringAsync(plCts.Token);
+                    playlist = await CappedHttp.ReadTextCappedAsync(resp.Content, 4 * 1024 * 1024, plCts.Token) ?? "";
                 }
                 if (!IsMasterPlaylist(playlist)) break;
                 if (hop == 2)
