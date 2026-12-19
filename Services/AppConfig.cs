@@ -25,7 +25,7 @@ public class AppConfig
     public List<string> Favorites { get; set; } = new();
 
     // 播放器高级设置
-    public int NetworkCache { get; set; } = 800;      // 网络缓存 ms（libVLC network-caching）
+    public int NetworkCache { get; set; } = StreamRecovery.DefaultNetworkCacheMs;      // 网络缓存 ms（libVLC network-caching）
     public bool HardwareDecode { get; set; } = true;  // 硬件解码开关
     public bool VlcVerbose { get; set; } = false;     // LibVLC 详细日志开关（诊断用，写 vlc-log.txt）
     public bool UseLocalProxy { get; set; } = true;  // 本地代理开关（默认开）：10809 在监听时 LibVLC 的 HTTP 走本机代理（笔记本直连太慢时用）；关了就永远直连
@@ -355,7 +355,7 @@ public class AppConfig
             // 上限 10000：CCTV-6 这类 3 秒短分片 HLS 在云电脑上偶发分片下载被截断，
             // 大缓存能多扛几次失败再断（实测 800ms 不到 1 秒就断、5000ms 能撑 100–146 秒）。
             cfg.Volume = Math.Clamp(cfg.Volume, 0, 125);
-            cfg.NetworkCache = Math.Clamp(cfg.NetworkCache, 200, 10000);
+            cfg.NetworkCache = StreamRecovery.MigrateNetworkCache(cfg.NetworkCache); // v1.4.63：旧默认 800 迁移到 3000，手动值保留
             cfg.LiveSubtitleWindowSeconds = Math.Clamp(cfg.LiveSubtitleWindowSeconds, 1, 10);
             // v1.4.33：翻译模式非法/空值回落默认（仅英语台），旧配置缺字段时也是默认。
             cfg.LiveSubtitleTranslationMode = ChannelLanguage.NormalizeMode(cfg.LiveSubtitleTranslationMode);

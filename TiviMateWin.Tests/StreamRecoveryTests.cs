@@ -244,4 +244,48 @@ public class StreamRecoveryTests
         var now = new DateTime(2026, 12, 2, 5, 0, 0, DateTimeKind.Utc);
         Assert.True(StreamRecovery.CappedLogDue("http://a.m3u8", now, "http://b.m3u8", now));
     }
+
+    // v1.4.63 直播卡顿：旧默认缓存 800 迁移 3000，手动值保留并钳制。
+    [Fact]
+    public void MigrateNetworkCache_LegacyDefault800_Becomes3000()
+        => Assert.Equal(3000, StreamRecovery.MigrateNetworkCache(800));
+
+    [Fact]
+    public void MigrateNetworkCache_ManualValue_KeptAndClamped()
+    {
+        Assert.Equal(5000, StreamRecovery.MigrateNetworkCache(5000));
+        Assert.Equal(200, StreamRecovery.MigrateNetworkCache(50));
+        Assert.Equal(10000, StreamRecovery.MigrateNetworkCache(99999));
+        Assert.Equal(3000, StreamRecovery.DefaultNetworkCacheMs);
+    }
+
+    [Fact]
+    public void IsBufferingStuck_FiveTicks_Stuck()
+    {
+        Assert.False(StreamRecovery.IsBufferingStuck(4));
+        Assert.True(StreamRecovery.IsBufferingStuck(5));
+        Assert.True(StreamRecovery.IsBufferingStuck(9));
+    }
+
+    [Fact]
+    public void ReconnectDelaySeconds_BackoffCapped60()
+    {
+        Assert.Equal(4, StreamRecovery.ReconnectDelaySeconds(1));
+        Assert.Equal(8, StreamRecovery.ReconnectDelaySeconds(2));
+        Assert.Equal(15, StreamRecovery.ReconnectDelaySeconds(3));
+        Assert.Equal(30, StreamRecovery.ReconnectDelaySeconds(4));
+        Assert.Equal(60, StreamRecovery.ReconnectDelaySeconds(5));
+        Assert.Equal(60, StreamRecovery.ReconnectDelaySeconds(20));
+    }
+
+    [Fact]
+    public void StallRetryDue_FirstThreeFast_ThenEvery60s()
+    {
+        var now = new DateTime(2026, 12, 19, 9, 0, 0, DateTimeKind.Utc);
+        Assert.True(StreamRecovery.StallRetryDue(0, now, now));
+        Assert.True(StreamRecovery.StallRetryDue(2, now, now));
+        Assert.False(StreamRecovery.StallRetryDue(3, now.AddSeconds(-30), now));
+        Assert.True(StreamRecovery.StallRetryDue(3, now.AddSeconds(-60), now));
+        Assert.True(StreamRecovery.StallRetryDue(9, now.AddMinutes(-5), now));
+    }
 }

@@ -17,4 +17,39 @@ public static class StreamRecovery
     /// 共用这一条去重规则，各自维护自己的已记状态。</summary>
     public static bool CappedLogDue(string? loggedUrl, DateTime loggedUtc, string url, DateTime now)
         => loggedUrl != url || (now - loggedUtc).TotalMinutes > 10;
+
+    // v1.4.63 直播卡顿：默认网络缓存 800ms 太小，清单/分片一抖就断（自家实测
+    // 5000ms 能撑 100–146 秒）。默认改 3000ms；存量配置里正好是旧默认 800 的
+    // 迁移到新默认，用户手动调过的其他值原样保留（仍钳制 200–10000）。
+    public const int DefaultNetworkCacheMs = 3000;
+    public const int LegacyDefaultNetworkCacheMs = 800;
+    public static int MigrateNetworkCache(int storedMs)
+        => storedMs == LegacyDefaultNetworkCacheMs
+            ? DefaultNetworkCacheMs
+            : Math.Clamp(storedMs, 200, 10000);
+
+    // 缓冲/连接超时：看门狗每 4 秒一 tick，连续 5 tick（约 20 秒）还停在
+    // Buffering/Opening 就判卡死重连——旧逻辑对这两个状态完全不监控，
+    // 无限缓冲只能手动重进。
+    public const int BufferingStuckTicks = 5;
+    public static bool IsBufferingStuck(int bufferingTicks) => bufferingTicks >= BufferingStuckTicks;
+
+    // 重连退避：第 1 次等 4 秒（等 HLS 清单轮换掉坏分片），之后 8/15/30，
+    // 封顶 60 秒——旧逻辑错误路径立即重播、撞同一批坏分片。
+    public static int ReconnectDelaySeconds(int attempt) => attempt switch
+    {
+        <= 1 => 4,
+        2 => 8,
+        3 => 15,
+        4 => 30,
+        _ => 60,
+    };
+
+    // 停滞降频重试：前 3 次照常重连，之后不再永久停手，改为每 60 秒
+    // 再试一次——源恢复后能自己播回来，又不刷屏死循环。
+    public const int StallFastRetries = 3;
+    public const int StallSlowRetrySeconds = 60;
+    public static bool StallRetryDue(int retryCount, DateTime lastStallRetryAt, DateTime now)
+        => retryCount < StallFastRetries
+           || (now - lastStallRetryAt).TotalSeconds >= StallSlowRetrySeconds;
 }

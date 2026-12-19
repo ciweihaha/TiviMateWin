@@ -171,6 +171,7 @@ public partial class MainWindow : Window
     private int _stallTicks;
     private int _stallRetryCount;
     private DateTime _lastStallAt = DateTime.MinValue;
+    private DateTime _lastStallRetryAt = DateTime.MinValue;   // v1.4.63：上次停滞重连时刻，降频判定用
     // 意外停播自动重连（v1.4.16）：直播 HLS 的 playlist 刷新可能失败（SCF 在 200/302 间切换、
     // 偶发相对分片地址），libvlc 播完当前窗口就停（EndReached）或停在 Stopped 态；
     // 看门狗原来只在 IsPlaying 时才动，停播后是死角，必须手动重进。
@@ -178,6 +179,7 @@ public partial class MainWindow : Window
     // _autoReconnectCount：连续自动重连次数，Playing 事件里清零（播起来了就不算失败）；
     // 连续 5 次都没播起来就停手等用户，避免死流无限循环重播。
     private int _stopTicks;
+    private int _bufferingTicks;   // v1.4.63：Buffering/Opening 持续 tick 数，满 5（约20秒）判卡死重连
     private int _autoReconnectCount;
     // 直播断线恢复（CCTV-6 云电脑软解黑屏修复）：
     // 根因——SCF 分片下载偶发被截断（连接在响应头后即断，TS 报 Can't read TS packet），
@@ -1268,6 +1270,7 @@ public partial class MainWindow : Window
             _stallRetryCount = 0;
             _autoReconnectCount = 0;         // v1.4.16：手动换台/重进，自动重连计数重新开始
             _lastStallAt = DateTime.MinValue;
+            _lastStallRetryAt = DateTime.MinValue;
             _failCount = 0;                  // 用户手动换台：重置坏源失败链，避免永久停止自动跳台
             _recentFailedUrls.Clear();
             _fastFailStreak = 0;             // v1.4.36：手动换台新开一轮，秒断链与自动跳台计数重新开始
@@ -1277,6 +1280,7 @@ public partial class MainWindow : Window
         }
         _lastMediaTime = -1;                  // 停滞看门狗重新计位
         _stallTicks = 0;
+        _bufferingTicks = 0;
 
         // v1.4.33：换台前记下是不是新台；只有真正切到别的台才把翻译手动强制清零恢复自动
         // （同台重播/看门狗重连不恢复，让用户在同一台上做的强制开/关保持）。
@@ -3541,12 +3545,13 @@ public partial class MainWindow : Window
     internal static bool ReconnectLimitLogDue(string? loggedUrl, DateTime loggedUtc, string url, DateTime now)
         => StreamRecovery.CappedLogDue(loggedUrl, loggedUtc, url, now);
 
-    /// <summary>延迟重连：等 4 秒再重播同一直播频道。HLS 清单 3 秒一刷，4 秒足够轮换掉
-    /// 刚失败的分片；立即重播只会重新下到同一批坏分片、秒断。等待期间用户换台或已恢复
-    /// 播放则取消本次重连。</summary>
+    /// <summary>延迟重连：按退避表等（4/8/15/30/60 秒）再重播同一直播频道。
+    /// HLS 清单 3 秒一刷，首等 4 秒足够轮换掉刚失败的分片；连续失败越等越久，
+    /// 不撞同一批坏分片。等待期间用户换台或已恢复播放则取消本次重连。</summary>
     private async Task ReconnectAfterDelayAsync(ChannelItem ch)
     {
-        await Task.Delay(4000);
+        await Task.Delay(TimeSpan.FromSeconds(
+            StreamRecovery.ReconnectDelaySeconds(_autoReconnectCount)));
         _reconnectPending = false;
         if (_closing || _isPaused || _pipEffectActive) return;
         if (_current?.Url != ch.Url) return;          // 用户已换台
@@ -3644,7 +3649,8 @@ public partial class MainWindow : Window
                 // 3 次还不行再跳台（SkipNext）。Playing 事件会清零 _failCount，长期播得住的台不会累积到跳台。
                 PlayState.Text = "播放出错，自动重连…";
                 AppLog.Error($"channel error, reconnect same: [{ch.Name}] {AppConfig.RedactUrlForLog(ch.Url)}");
-                _ = PlayAsync(ch, true);
+                // v1.4.63：错误重连也走退避（旧逻辑立即重播，清单未轮换、撞同一批坏分片）。
+                _ = RetryAfterDelayAsync(ch, StreamRecovery.ReconnectDelaySeconds(_failCount));
                 return;
             default: // SkipNext
                 PlayState.Text = "播放出错，自动跳台…";
@@ -3669,6 +3675,17 @@ public partial class MainWindow : Window
             return;
         }
         MoveChannel(1);
+    }
+
+    /// <summary>错误路径退避重连（v1.4.63）：等退避秒数后重播同台；
+    /// 等待期间换台/暂停/已恢复播放则取消。</summary>
+    private async Task RetryAfterDelayAsync(ChannelItem ch, int delaySeconds)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
+        if (_closing || _isPaused || _pipEffectActive) return;
+        if (_current?.Url != ch.Url) return;
+        if (_player is { IsPlaying: true }) return;
+        await PlayAsync(ch, true);
     }
 
     /// <summary>按频道名配对备用线路（去掉常见备用标记后名称相同的另一条 URL）</summary>
@@ -3711,6 +3728,30 @@ public partial class MainWindow : Window
         // 小窗效果 → 自动重连。原来 !IsPlaying 就直接 return，播完/停住只能手动重进。
         // 连续 2 次（8 秒）仍停才动手，避开启动/切台/停止的瞬间状态；小窗效果时主播放器
         // 是故意停着的，必须排除（_pipEffectActive）。
+        // v1.4.63 缓冲超时：停在 Buffering/Opening 约 20 秒（5 tick）判卡死重连。
+        // 旧逻辑对这两个状态不监控，无限缓冲只能手动重进（直播卡顿主诉之一）。
+        if (!isPlaying && _current != null && !_isPaused && !_pipEffectActive
+            && (state == VLCState.Buffering || state == VLCState.Opening)
+            && IsLiveStream(_current.Url))
+        {
+            if (StreamRecovery.IsBufferingStuck(++_bufferingTicks))
+            {
+                _bufferingTicks = 0;
+                switch (TryAutoReconnect(_current))
+                {
+                    case ReconnectOutcome.Queued:
+                    case ReconnectOutcome.AlreadyPending:
+                        PlayState.Text = "缓冲超时，自动重连…";
+                        AppLog.Info($"buffering stuck, reconnect: [{_current.Name}]");
+                        break;
+                    case ReconnectOutcome.Capped:
+                        PlayState.Text = StreamRecovery.CannotPlayText;
+                        break;
+                }
+            }
+            return;
+        }
+        _bufferingTicks = 0;
         if (!isPlaying && _current != null && !_isPaused && !_pipEffectActive
             && (state == VLCState.Stopped || state == VLCState.Ended || state == VLCState.Error)
             && IsLiveStream(_current.Url))
@@ -3759,7 +3800,8 @@ public partial class MainWindow : Window
                 _stallTicks = 0;
                 if (_current is null) return;
                 _lastStallAt = DateTime.Now;
-                if (_stallRetryCount < 3)
+                // v1.4.63：停滞前 3 次照常重连，之后降频每 60 秒再试，不再永久停手。
+                if (StreamRecovery.StallRetryDue(_stallRetryCount, _lastStallRetryAt, DateTime.Now))
                 {
                     // v1.4.36：停滞重连也服从触顶降频——触顶期不再重播，免得第三条路绕过上限。
                     if (InReconnectBackoff(_autoReconnectCount, _autoReconnectCappedUntilUtc, DateTime.UtcNow))
@@ -3769,6 +3811,7 @@ public partial class MainWindow : Window
                     else
                     {
                         _stallRetryCount++;
+                        _lastStallRetryAt = DateTime.Now;
                         PlayState.Text = "直播停滞，自动重连…";
                         AppLog.Info($"stall detected, reconnect #{_stallRetryCount}: [{_current.Name}]");
                         _ = PlayAsync(_current, true);
@@ -3776,10 +3819,10 @@ public partial class MainWindow : Window
                 }
                 else
                 {
-                    if (PlayState.Text != "直播停滞")   // 放弃状态只提示一次，避免重复刷日志
+                    if (PlayState.Text != "直播停滞")   // 降频等待状态只提示一次
                     {
                         PlayState.Text = "直播停滞";
-                        AppLog.Error($"stall persists after 3 reconnects: [{_current.Name}]");
+                        AppLog.Error($"stall persists, slow retry every 60s: [{_current.Name}]");
                     }
                 }
             }
