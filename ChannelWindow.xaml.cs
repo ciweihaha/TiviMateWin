@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Threading;
 using LibVLCSharp.Shared;
 using TiviMateWin.Models;
 using TiviMateWin.Services;
@@ -23,6 +24,13 @@ public partial class ChannelWindow : Window
     private volatile bool _closing;
     private bool _teardownStarted; // 后台释放只启动一次：Window_Closing 里置位，避免重复 Dispose
     private int _endReconnects; // v1.4.16：播完自动重播计数，上限 3 次，Play 时清零
+    // v1.4.64 看门狗：独立频道窗口此前只有 EndReached 重播，缓冲卡死/停在
+    // Stopped/Error 都是死角（主窗口 v1.4.63、小窗同版已补）。4 秒一查，
+    // Buffering/Opening 满 5 tick（约20秒）或停播连续 2 tick 判死重播，
+    // 与 EndReached 共用 _endReconnects 上限 3 次，防无限循环。
+    private readonly DispatcherTimer _watchTimer = new() { Interval = TimeSpan.FromSeconds(4) };
+    private int _bufferingTicks;
+    private int _stopTicks;
 
     public ChannelWindow(LibVLC libvlc, int volume, int networkCache, bool useLocalProxy = true)
     {
@@ -35,6 +43,7 @@ public partial class ChannelWindow : Window
         VideoView.MediaPlayer = _player;
         // v1.4.16：直播流播完（EndReached）自动重播——HLS 窗口耗尽/刷新失败时 libvlc 停在这里。
         _player.EndReached += (_, _) => Dispatcher.BeginInvoke(OnChannelEndReached);
+        _watchTimer.Tick += (_, _) => OnWatchTick();
     }
 
     /// <summary>直播流意外播完（v1.4.16）：自动重播同一频道（最多 3 次）；点播文件播完不重播。
@@ -51,6 +60,63 @@ public partial class ChannelWindow : Window
         }
     }
 
+    /// <summary>v1.4.64 看门狗：直播流缓冲卡死/意外停播自动重播（上限与 EndReached 共用）。</summary>
+    private void OnWatchTick()
+    {
+        if (_closing || _channel == null) return;
+        try
+        {
+            if (_player.IsPlaying)
+            {
+                _bufferingTicks = 0;
+                _stopTicks = 0;
+                return;
+            }
+            if (!MainWindow.IsLiveStream(_channel.Url)) return;
+            var state = _player.State;
+            if (state == VLCState.Buffering || state == VLCState.Opening)
+            {
+                _stopTicks = 0;
+                if (StreamRecovery.IsBufferingStuck(++_bufferingTicks))
+                {
+                    _bufferingTicks = 0;
+                    ReplayFromWatchdog("buffering stuck");
+                }
+            }
+            else if (state == VLCState.Stopped || state == VLCState.Ended || state == VLCState.Error)
+            {
+                _bufferingTicks = 0;
+                if (++_stopTicks >= 2)
+                {
+                    _stopTicks = 0;
+                    ReplayFromWatchdog("unexpected stop");
+                }
+            }
+            else
+            {
+                _bufferingTicks = 0;
+                _stopTicks = 0;
+            }
+        }
+        catch { }
+    }
+
+    private void ReplayFromWatchdog(string reason)
+    {
+        if (_closing || _channel == null) return;
+        if (_endReconnects < 3)
+        {
+            _endReconnects++;
+            AppLog.Info($"channel window {reason}, replay #{_endReconnects}: [{_channel.Name}]");
+            Play(_channel, resetCounter: false);
+        }
+        else
+        {
+            _watchTimer.Stop(); // 触顶停手，不再每 4 秒空转
+            AppLog.Error($"channel window {reason} after retries: [{_channel.Name}]");
+        }
+    }
+
     /// <summary>播放指定频道（串行化，避免并发调用 MediaPlayer 崩溃）</summary>
     public async void Play(ChannelItem ch, bool resetCounter = true)
     {
@@ -58,6 +124,10 @@ public partial class ChannelWindow : Window
         if (_closing) return;
         _channel = ch;
         if (resetCounter) _endReconnects = 0; // 用户主动播放才清零；自动重播不清零，否则上限永不到
+        _bufferingTicks = 0;
+        _stopTicks = 0;
+        _watchTimer.Stop();
+        _watchTimer.Start(); // v1.4.64：看门狗随播放启动（自动重播也重启计时）
         Title = ch.Name;
         TitleText.Text = ch.Name;
         try
@@ -119,6 +189,7 @@ public partial class ChannelWindow : Window
     {
         // F6(a)：先置位再 Stop，使关闭后到达的 Play 直接返回。
         _closing = true;
+        _watchTimer.Stop(); // v1.4.64：关窗停看门狗，不再对释放中的播放器动手
         // v1.4.15 1-3：删掉 _playGate.Wait(2s)——与主窗口同款，Play 的释放续体需回 UI 线程，
         // Window_Closing 正阻塞 UI 线程等这把锁，刚换台就关窗口必冻满 2 秒；
         // _closing 守卫已能拦住关闭后的后续播放操作（Play 里已有两处 _closing 检查）。

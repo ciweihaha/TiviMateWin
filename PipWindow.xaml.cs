@@ -32,6 +32,7 @@ public partial class PipWindow : Window
     private long _pipLastTime = -1;
     private int _pipStallTicks;
     private int _pipStallRetries;
+    private int _pipBufferingTicks; // v1.4.64：Buffering/Opening 持续 tick 数，满 5（约20秒）判卡死重播（主窗口 v1.4.63 同款，小窗此前是盲区）
     // 关闭中标志（与 ChannelWindow 的 F6(a) 同款）：Window_Closing 置位后 Play 不再启动新播放，
     // 避免主窗口异步续体在小窗关闭后继续对已释放的播放器 Play。
     private volatile bool _closing;
@@ -207,6 +208,7 @@ public partial class PipWindow : Window
         _pipLastTime = -1;
         _pipStallTicks = 0;
         _pipStallRetries = 0;
+        _pipBufferingTicks = 0;
         _pipStallTimer.Stop();
         _pipStallTimer.Start(); // 停滞看门狗开始计时
         StartPlayback(ch);
@@ -350,6 +352,31 @@ public partial class PipWindow : Window
                 _pipStallTicks = 0; _pipLastTime = -1;
                 return;
             }
+            // v1.4.64 缓冲超时：停在 Buffering/Opening 约 20 秒判卡死重播（计入 2 次上限），
+            // 旧逻辑对这两个状态不监控，小窗无限缓冲只能手动点重播。
+            if (!_player.IsPlaying && (_player.State == VLCState.Buffering || _player.State == VLCState.Opening)
+                && MainWindow.IsLiveStream(_currentChannel.Url))
+            {
+                if (StreamRecovery.IsBufferingStuck(++_pipBufferingTicks))
+                {
+                    _pipBufferingTicks = 0;
+                    if (_pipStallRetries < 2)
+                    {
+                        _pipStallRetries++;
+                        AppLog.Info($"pip buffering stuck, replay #{_pipStallRetries}: [{_currentChannel.Name}]");
+                        StartPlayback(_currentChannel);
+                    }
+                    else
+                    {
+                        _pipStallTimer.Stop();
+                        ShowPipStatus("直播中断，点击重播");
+                        AppLog.Error($"pip buffering stuck after retries: [{_currentChannel.Name}]");
+                    }
+                }
+                _pipStallTicks = 0; _pipLastTime = -1;
+                return;
+            }
+            _pipBufferingTicks = 0;
             if (!_player.IsPlaying) { _pipStallTicks = 0; _pipLastTime = -1; return; }
             var t = _player.Time;
             if (t <= 0) { _pipStallTicks = 0; _pipLastTime = -1; return; }
@@ -375,6 +402,7 @@ public partial class PipWindow : Window
             else
             {
                 _pipStallTicks = 0;
+                _pipBufferingTicks = 0;
                 if (_pipStallRetries > 0) _pipStallRetries = 0; // 恢复后计数清零
             }
             _pipLastTime = t;

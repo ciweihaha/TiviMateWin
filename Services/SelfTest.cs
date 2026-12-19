@@ -787,10 +787,13 @@ public static class SelfTest
                     using var media = url.Contains("://")
                         ? new Media(libvlc, new Uri(url))
                         : new Media(libvlc, url, FromType.FromPath);
-                    media.AddOption(":network-caching=800");
+                    // v1.4.64：与主窗口同款用配置的网络缓存（旧写死 800 与 v1.4.63
+                    // 新默认 3000 不一致，playtest 测的不是用户实际播放条件）。
+                    var cfg = AppConfig.Load();
+                    media.AddOption($":network-caching={cfg.NetworkCache}");
                     // v1.4.41：--playtest 也走本机代理（与主窗口同款）：CI runner 上 10809
                     // 不监听，行为不变；笔记本上 v2rayN 开着时经代理播，否则直连 8.4 KB/s 测不出。
-                    if (AppConfig.Load().UseLocalProxy)
+                    if (cfg.UseLocalProxy)
                     {
                         var proxyOpt = LocalProxyProbe.GetHttpProxyMediaOption();
                         if (proxyOpt != null) media.AddOption(proxyOpt);
