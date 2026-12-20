@@ -40,6 +40,13 @@ public partial class ChannelWindow : Window
     // 主窗口/小窗都有位置停滞看门狗）。位置连续 2 tick 不前进判停滞重播。
     private long _lastTime = -1;
     private int _stallTicks;
+    // v1.4.66：出错退避重播（与主窗口/小窗对齐）。旧逻辑独立窗口没有
+    // EncounteredError 处理，出错只能等看门狗 2 tick（约 8 秒）判停播后立即
+    // 重播，清单还没轮换就撞同一批坏分片，3 次上限很快烧光。现出错按退避表
+    // 延迟重播，排队期间看门狗/EndReached 不抢先；_playGeneration 区分手动
+    // 重播，旧的退避任务到期不顶掉用户刚手动播的同一台。
+    private bool _errorRetryPending;
+    private int _playGeneration;
 
     public ChannelWindow(LibVLC libvlc, int volume, int networkCache, bool useLocalProxy = true)
     {
@@ -52,14 +59,48 @@ public partial class ChannelWindow : Window
         VideoView.MediaPlayer = _player;
         // v1.4.16：直播流播完（EndReached）自动重播——HLS 窗口耗尽/刷新失败时 libvlc 停在这里。
         _player.EndReached += (_, _) => Dispatcher.BeginInvoke(OnChannelEndReached);
+        _player.EncounteredError += (_, _) => Dispatcher.BeginInvoke(OnChannelError);
         _watchTimer.Tick += (_, _) => OnWatchTick();
     }
 
+    /// <summary>播放出错（v1.4.66）：直播流按退避延迟重播（等清单轮换掉坏分片），
+    /// 与看门狗共用 _endReconnects 上限/触顶降频；非直播不自动重播。</summary>
+    private void OnChannelError()
+    {
+        if (_closing || _channel == null || _errorRetryPending) return;
+        if (!MainWindow.IsLiveStream(_channel.Url)) return;
+        if (!StreamRecovery.WatchdogRetryDue(_endReconnects, 3, _lastReplayAt, DateTime.Now)) return; // 触顶降频期：看门狗到 60 秒慢重试
+        var ch = _channel;
+        var generation = _playGeneration;
+        _endReconnects++;
+        _lastReplayAt = DateTime.Now;
+        _errorRetryPending = true;
+        AppLog.Error($"channel window playback error, replay #{_endReconnects} after backoff: [{ch.Name}]");
+        _ = ChannelErrorRetryAsync(ch, generation, StreamRecovery.ReconnectDelaySeconds(_endReconnects));
+    }
+
+    private async Task ChannelErrorRetryAsync(ChannelItem ch, int generation, int delaySeconds)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
+        _errorRetryPending = false;
+        if (_closing || generation != _playGeneration) return; // 用户已手动重播/换台
+        if (_channel?.Url != ch.Url) return;
+        try
+        {
+            if (_player.IsPlaying) return; // 已恢复
+            // 另一条路径已重播、正 Opening/Buffering 时别顶掉正在缓冲的 Media
+            //（缓冲中 IsPlaying 为 false，只查 IsPlaying 拦不住，主窗口 v1.4.65 同款）。
+            if (_player.State is VLCState.Opening or VLCState.Buffering) return;
+        }
+        catch { return; }
+        Play(ch, resetCounter: false);
+    }
+
     /// <summary>直播流意外播完（v1.4.16）：自动重播同一频道（最多 3 次）；点播文件播完不重播。
-    //  自动重播不重置计数（Play 的 resetCounter=false），否则每次重播都清零、上限永不到、无限循环。</summary>
+    /// 自动重播不重置计数（Play 的 resetCounter=false），否则每次重播都清零、上限永不到、无限循环。</summary>
     private void OnChannelEndReached()
     {
-        if (_closing || _channel == null) return;
+        if (_closing || _channel == null || _errorRetryPending) return; // 出错退避已排队，不抢先立即重播
         if (!MainWindow.IsLiveStream(_channel.Url)) return;
         if (StreamRecovery.WatchdogRetryDue(_endReconnects, 3, _lastReplayAt, DateTime.Now))
         {
@@ -73,7 +114,7 @@ public partial class ChannelWindow : Window
     /// <summary>v1.4.64 看门狗：直播流缓冲卡死/意外停播自动重播（上限与 EndReached 共用）。</summary>
     private void OnWatchTick()
     {
-        if (_closing || _channel == null) return;
+        if (_closing || _channel == null || _errorRetryPending) return; // 出错退避已排队，看门狗别抢先立即重播撞坏分片
         try
         {
             if (_player.IsPlaying)
@@ -151,7 +192,12 @@ public partial class ChannelWindow : Window
         // F6(a)：关闭中不再启动新播放。
         if (_closing) return;
         _channel = ch;
-        if (resetCounter) { _endReconnects = 0; _lastReplayAt = DateTime.MinValue; } // 用户主动播放清零；自动重播不清零（播稳清零见看门狗）
+        if (resetCounter)
+        {
+            _endReconnects = 0; _lastReplayAt = DateTime.MinValue; // 用户主动播放清零；自动重播不清零（播稳清零见看门狗）
+            _playGeneration++; // 作废排队中的出错退避任务，别顶掉这次手动播放
+            _errorRetryPending = false;
+        }
         _bufferingTicks = 0;
         _stopTicks = 0;
         _playingTicks = 0;

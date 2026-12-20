@@ -39,6 +39,7 @@ public partial class PipWindow : Window
     private int _pipPlayingTicks;
     private DateTime _pipLastReplayAt = DateTime.MinValue;
     private bool _pipErrorRetryPending; // 出错退避重播已排队：看门狗别抢先立即重播撞坏分片
+    private int _pipPlayGeneration; // v1.4.66：手动播放代号——旧退避任务到期不顶掉用户刚手动播的同一台
     // 关闭中标志（与 ChannelWindow 的 F6(a) 同款）：Window_Closing 置位后 Play 不再启动新播放，
     // 避免主窗口异步续体在小窗关闭后继续对已释放的播放器 Play。
     private volatile bool _closing;
@@ -218,6 +219,7 @@ public partial class PipWindow : Window
         _pipPlayingTicks = 0;
         _pipLastReplayAt = DateTime.MinValue;
         _pipErrorRetryPending = false;
+        _pipPlayGeneration++; // 作废排队中的出错退避任务
         _pipStallTimer.Stop();
         _pipStallTimer.Start(); // 停滞看门狗开始计时
         StartPlayback(ch);
@@ -283,28 +285,39 @@ public partial class PipWindow : Window
     private void OnPipError()
     {
         if (_closing || _isPaused || _stopped || _currentChannel == null) return;
+        // v1.4.66：退避重播已排队时后续错误是同一次失败链的余波，直接丢弃——
+        // 旧逻辑落到下面显示“播放失败，点击重播”，明明已排了自动重播却撒谎。
+        if (_pipErrorRetryPending) return;
         var ch = _currentChannel;
-        if (MainWindow.IsLiveStream(ch.Url) && !_pipErrorRetryPending
+        if (MainWindow.IsLiveStream(ch.Url)
             && StreamRecovery.WatchdogRetryDue(_pipStallRetries, 2, _pipLastReplayAt, DateTime.Now))
         {
             _pipStallRetries++;
             _pipLastReplayAt = DateTime.Now;
             _pipErrorRetryPending = true;
             AppLog.Error($"pip playback error, replay #{_pipStallRetries} after backoff: [{ch.Name}]");
-            _ = PipErrorRetryAsync(ch, StreamRecovery.ReconnectDelaySeconds(_pipStallRetries));
+            _ = PipErrorRetryAsync(ch, _pipPlayGeneration, StreamRecovery.ReconnectDelaySeconds(_pipStallRetries));
             return;
         }
         ShowPipStatus("播放失败，点击重播");
         AppLog.Error($"pip playback error [{ch.Name}]");
     }
 
-    private async Task PipErrorRetryAsync(ChannelItem ch, int delaySeconds)
+    private async Task PipErrorRetryAsync(ChannelItem ch, int generation, int delaySeconds)
     {
         await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
         _pipErrorRetryPending = false;
         if (_closing || _isPaused || _stopped) return;
+        if (generation != _pipPlayGeneration) return; // 用户已手动重播/换台，不顶掉
         if (_currentChannel?.Url != ch.Url) return; // 用户已换台
-        try { if (_player.IsPlaying) return; } catch { return; } // 已恢复
+        try
+        {
+            if (_player.IsPlaying) return; // 已恢复
+            // v1.4.66：正 Opening/Buffering（另一条路径已重播）时别顶掉正在缓冲的
+            // Media——缓冲中 IsPlaying 为 false，只查 IsPlaying 拦不住（主窗口同款）。
+            if (_player.State is VLCState.Opening or VLCState.Buffering) return;
+        }
+        catch { return; }
         StartPlayback(ch);
     }
 
@@ -312,7 +325,7 @@ public partial class PipWindow : Window
     /// 仍失败则显示文案等用户点重播；点播文件播完不重播。</summary>
     private void OnPipEndReached()
     {
-        if (_closing || _isPaused || _stopped || _currentChannel == null) return;
+        if (_closing || _isPaused || _stopped || _currentChannel == null || _pipErrorRetryPending) return; // 出错退避已排队，不抢先
         if (!MainWindow.IsLiveStream(_currentChannel.Url)) return;
         if (StreamRecovery.WatchdogRetryDue(_pipStallRetries, 2, _pipLastReplayAt, DateTime.Now))
         {

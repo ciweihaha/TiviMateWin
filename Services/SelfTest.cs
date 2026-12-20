@@ -336,6 +336,11 @@ public static class SelfTest
             lines.Add(StreamRecovery.ShouldAutoSkip(3, 0) ? "PASS 自动跳台-秒断3次可跳" : "FAIL 自动跳台-秒断3次可跳");
             lines.Add(!StreamRecovery.ShouldAutoSkip(2, 0) ? "PASS 自动跳台-秒断不足不跳" : "FAIL 自动跳台-秒断不足不跳");
             lines.Add(!StreamRecovery.ShouldAutoSkip(3, 2) ? "PASS 自动跳台-已跳2次停手" : "FAIL 自动跳台-已跳2次停手");
+            // v1.4.66：播稳清零时长口径（Time 恒 0 的流也清零失败链）
+            var stableStart = new DateTime(2026, 12, 21, 5, 0, 0, DateTimeKind.Utc);
+            lines.Add(StreamRecovery.IsStablePlayDuration(stableStart, stableStart.AddSeconds(10)) ? "PASS 播稳清零-满10秒算播稳" : "FAIL 播稳清零-满10秒算播稳");
+            lines.Add(!StreamRecovery.IsStablePlayDuration(stableStart, stableStart.AddSeconds(5)) ? "PASS 播稳清零-未满10秒不清零" : "FAIL 播稳清零-未满10秒不清零");
+            lines.Add(!StreamRecovery.IsStablePlayDuration(DateTime.MinValue, stableStart) ? "PASS 播稳清零-从未播过不清零" : "FAIL 播稳清零-从未播过不清零");
             lines.Add(HlsSegmentProbe.TryGetFirstSegmentUrl("#EXTM3U\n#EXTINF:5,\nhttps://x/y.ts\n", "https://h/p.m3u8", out var segA) && segA == "https://x/y.ts"
                 ? "PASS 分片探针-取首个分片" : "FAIL 分片探针-取首个分片");
             lines.Add(HlsSegmentProbe.TryGetFirstSegmentUrl("#EXTM3U\n#EXTINF:5,\nseg-1.ts\n", "https://h/dir/p.m3u8", out var segB) && segB == "https://h/dir/seg-1.ts"

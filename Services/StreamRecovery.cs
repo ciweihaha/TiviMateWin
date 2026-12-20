@@ -66,4 +66,15 @@ public static class StreamRecovery
 
     public const int StablePlayTicksToReset = 3;
     public static bool IsStablePlay(int playingTicks) => playingTicks >= StablePlayTicksToReset;
+
+    // v1.4.66 主窗口播稳清零（时长口径）：Playing 后连续播满 10 秒才算播稳。
+    // 小窗/独立窗口 v1.4.65 已修 Time 恒 0 的流永不清零，主窗口看门狗却在
+    // t<=0 分支直接 return、播稳清零只在位置前进分支——这类流自动重连成功后
+    // 播几小时，_failCount/_recentFailedUrls 也永不清零，下一次出错直接按旧
+    // 失败链跳台/停手、备用线路永远算已失败。播稳判定只看持续时长，与位置
+    // 是否前进解耦，t<=0 分支同样走。
+    public const int StablePlayResetSeconds = 10;
+    public static bool IsStablePlayDuration(DateTime playingSinceUtc, DateTime nowUtc)
+        => playingSinceUtc != DateTime.MinValue
+           && (nowUtc - playingSinceUtc).TotalSeconds >= StablePlayResetSeconds;
 }

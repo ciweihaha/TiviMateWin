@@ -193,6 +193,7 @@ public partial class MainWindow : Window
     // 错误事件连发（只有 800ms 去重）可排多个延迟重连；先到的重播进入缓冲时
     // IsPlaying 仍为 false，后到的检查拦不住，又重播一次顶掉正在缓冲的 Media。
     private bool _errorRetryPending;
+    private string? _errorRetryUrl; // v1.4.66：排队中的退避重连属于哪个 URL——换台后新台的错误不能被旧台的排队标志吞掉
     // v1.4.36：秒断（demuxer 建不出）追踪——播放开始 3 秒内 EndReached/Error 即秒断；
     // 同一 URL 连续秒断说明流本身有问题（分片 403），不再死磕同一地址。
     // _fastFailProbed：本轮秒断已打过分片探针（只探一次）；_autoSkipCount：本轮自动跳台次数（上限 2）。
@@ -3616,6 +3617,10 @@ public partial class MainWindow : Window
         // 同一次失败去重：800ms 内同一 URL 的重复 EncounteredError 直接丢弃。
         var now = DateTime.UtcNow;
         if (_lastPlayErrorUrl == ch.Url && (now - _lastPlayErrorUtc).TotalMilliseconds < 800) return;
+        // v1.4.66：同台已有退避重连在排队时，后续错误事件是同一次失败链的余波，
+        // 不再重复计数——旧逻辑只有 800ms 去重，退避 4–15 秒内错误连发会把
+        // _failCount 灌过阈值、误触发跳台/停手。换台后的新台错误不受旧排队影响。
+        if (_errorRetryPending && _errorRetryUrl == ch.Url) return;
         _lastPlayErrorUtc = now;
         _lastPlayErrorUrl = ch.Url;
         _recentFailedUrls.Add(ch.Url);
@@ -3654,11 +3659,12 @@ public partial class MainWindow : Window
                 }
                 // v1.4.16：无备用时先重连同一频道——直播闪断常见，直接跳台是错误体验；
                 // 3 次还不行再跳台（SkipNext）。Playing 事件会清零 _failCount，长期播得住的台不会累积到跳台。
-                if (_errorRetryPending) return; // v1.4.65：已有一次退避重连在排，不重复排
+                if (_errorRetryPending && _errorRetryUrl == ch.Url) return; // v1.4.65/66：同台已有一次退避重连在排，不重复排
                 PlayState.Text = "播放出错，自动重连…";
                 AppLog.Error($"channel error, reconnect same: [{ch.Name}] {AppConfig.RedactUrlForLog(ch.Url)}");
                 // v1.4.63：错误重连也走退避（旧逻辑立即重播，清单未轮换、撞同一批坏分片）。
                 _errorRetryPending = true;
+                _errorRetryUrl = ch.Url;
                 _ = RetryAfterDelayAsync(ch, StreamRecovery.ReconnectDelaySeconds(_failCount));
                 return;
             default: // SkipNext
@@ -3691,7 +3697,9 @@ public partial class MainWindow : Window
     private async Task RetryAfterDelayAsync(ChannelItem ch, int delaySeconds)
     {
         await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
-        _errorRetryPending = false;
+        // v1.4.66：只清自己的排队标志——等待期间换台且新台已排了自己的退避重连时，
+        // 旧任务到期不能把新台的标志清掉（否则新台错误连发又能重复排队）。
+        if (_errorRetryUrl == ch.Url) { _errorRetryPending = false; _errorRetryUrl = null; }
         if (_closing || _isPaused || _pipEffectActive) return;
         if (_current?.Url != ch.Url) return;
         if (_player is { IsPlaying: true }) return;
@@ -3804,7 +3812,16 @@ public partial class MainWindow : Window
         _stopTicks = 0;
         if (!isPlaying) { _stallTicks = 0; _lastMediaTime = -1; return; } // 未播/暂停不监控
         var t = _cachedPlayerTime;
-        if (t <= 0) { _stallTicks = 0; _lastMediaTime = -1; return; }   // 部分流 Time 恒 0，跳过监控防误判
+        if (t <= 0)
+        {
+            // 部分流 Time 恒 0，位置停滞没法监控，跳过防误判；但播稳清零必须照走
+            // （v1.4.66，见 StreamRecovery.IsStablePlayDuration）——旧逻辑直接 return，
+            // 这类流失败链永不清零。IsPlaying 为真且 Playing 后满 10 秒即算播稳，
+            // 与小窗/独立窗口连续在播约 12 秒清零同一口径。
+            _stallTicks = 0; _lastMediaTime = -1;
+            ResetFailureChainIfStable();
+            return;
+        }
 
         if (t == _lastMediaTime)
         {
@@ -3843,25 +3860,29 @@ public partial class MainWindow : Window
         else
         {
             _stallTicks = 0;          // 播放正常前进
-            // 持续播满 10 秒才算真正播起来：清零失败链（硬解失败时 Playing 闪一下就断，
-            // 不再立即清零，避免重连上限被绕过、无限循环）。
-            if (_lastPlayingAt != DateTime.MinValue
-                && (DateTime.UtcNow - _lastPlayingAt).TotalSeconds >= 10)
-            {
-                _failCount = 0;
-                _autoReconnectCount = 0;
-                _recentFailedUrls.Clear();
-                _lastPlayingAt = DateTime.MinValue;
-                _fastFailStreak = 0;   // v1.4.36：播稳 10 秒算真正播起来，秒断链与跳台计数清零
-                _fastFailUrl = null;
-                _fastFailProbed = false;
-                _autoSkipCount = 0;
-            }
-            // 停滞 1 分钟后仍在正常播放：流已真正恢复，看门狗计数清零
-            if (_stallRetryCount > 0 && (DateTime.Now - _lastStallAt).TotalMinutes > 1)
-                _stallRetryCount = 0;
+            ResetFailureChainIfStable();
         }
         _lastMediaTime = t;
+    }
+
+    /// <summary>播稳清零失败链（v1.4.66 从看门狗位置前进分支抽出，Time 恒 0 分支共用）：
+    /// 持续播满 10 秒才算真正播起来——硬解失败时 Playing 闪一下就断，不立即清零，
+    /// 避免重连上限被绕过、无限循环。停滞 1 分钟后仍在播，看门狗计数一并清零。</summary>
+    private void ResetFailureChainIfStable()
+    {
+        if (StreamRecovery.IsStablePlayDuration(_lastPlayingAt, DateTime.UtcNow))
+        {
+            _failCount = 0;
+            _autoReconnectCount = 0;
+            _recentFailedUrls.Clear();
+            _lastPlayingAt = DateTime.MinValue;
+            _fastFailStreak = 0;   // v1.4.36：播稳 10 秒算真正播起来，秒断链与跳台计数清零
+            _fastFailUrl = null;
+            _fastFailProbed = false;
+            _autoSkipCount = 0;
+        }
+        if (_stallRetryCount > 0 && (DateTime.Now - _lastStallAt).TotalMinutes > 1)
+            _stallRetryCount = 0;
     }
 
     private void Window_Closing(object sender, CancelEventArgs e)

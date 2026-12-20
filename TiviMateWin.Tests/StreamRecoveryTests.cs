@@ -320,4 +320,23 @@ public class StreamRecoveryTests
         Assert.True(StreamRecovery.IsStablePlay(3));
         Assert.True(StreamRecovery.IsStablePlay(10));
     }
+
+    // v1.4.66：主窗口播稳清零时长口径——Playing 后满 10 秒才算播稳，
+    // Time 恒 0 的流也走这一条（旧逻辑看门狗 t<=0 直接 return，失败链永不清零）。
+    [Fact]
+    public void IsStablePlayDuration_TenSeconds_Stable()
+    {
+        var start = new DateTime(2026, 12, 21, 5, 0, 0, DateTimeKind.Utc);
+        Assert.False(StreamRecovery.IsStablePlayDuration(start, start.AddSeconds(9.9)));
+        Assert.True(StreamRecovery.IsStablePlayDuration(start, start.AddSeconds(10)));
+        Assert.True(StreamRecovery.IsStablePlayDuration(start, start.AddHours(2)));
+        Assert.Equal(10, StreamRecovery.StablePlayResetSeconds);
+    }
+
+    [Fact]
+    public void IsStablePlayDuration_NeverPlayed_NotStable()
+    {
+        var now = new DateTime(2026, 12, 21, 5, 0, 0, DateTimeKind.Utc);
+        Assert.False(StreamRecovery.IsStablePlayDuration(DateTime.MinValue, now));
+    }
 }
