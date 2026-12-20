@@ -52,4 +52,18 @@ public static class StreamRecovery
     public static bool StallRetryDue(int retryCount, DateTime lastStallRetryAt, DateTime now)
         => retryCount < StallFastRetries
            || (now - lastStallRetryAt).TotalSeconds >= StallSlowRetrySeconds;
+
+    // v1.4.65 小窗/独立频道窗口看门狗与主窗口对齐：
+    // - 触顶不再永久停手：上限内照常重播，触顶后每 60 秒慢重试一次
+    //   （旧逻辑独立窗口触顶直接停看门狗、小窗停表显示点击重播，源恢复了也播不回来）；
+    // - 稳定播放清零：连续 3 个看门狗 tick（4 秒一 tick，约 12 秒）在播即算播稳，
+    //   重试计数清零（旧逻辑独立窗口计数只在用户手动播放时清零，几小时里累计
+    //   3 次偶发断流就把上限耗光，之后再断永远不自愈；主窗口播稳 10 秒清零同理）。
+    public const int WatchdogSlowRetrySeconds = 60;
+    public static bool WatchdogRetryDue(int retries, int cap, DateTime lastRetryAt, DateTime now)
+        => retries < cap
+           || (now - lastRetryAt).TotalSeconds >= WatchdogSlowRetrySeconds;
+
+    public const int StablePlayTicksToReset = 3;
+    public static bool IsStablePlay(int playingTicks) => playingTicks >= StablePlayTicksToReset;
 }

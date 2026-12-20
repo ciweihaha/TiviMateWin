@@ -189,6 +189,10 @@ public partial class MainWindow : Window
     // 断一次不再算进旧的失败链）；_reconnectPending：延迟重连排队中，避免看门狗重复排。
     private DateTime _lastAutoReconnectUtc = DateTime.MinValue;
     private bool _reconnectPending;
+    // v1.4.65：错误路径退避重连排队标志。旧逻辑 RetryAfterDelayAsync 无排队守卫，
+    // 错误事件连发（只有 800ms 去重）可排多个延迟重连；先到的重播进入缓冲时
+    // IsPlaying 仍为 false，后到的检查拦不住，又重播一次顶掉正在缓冲的 Media。
+    private bool _errorRetryPending;
     // v1.4.36：秒断（demuxer 建不出）追踪——播放开始 3 秒内 EndReached/Error 即秒断；
     // 同一 URL 连续秒断说明流本身有问题（分片 403），不再死磕同一地址。
     // _fastFailProbed：本轮秒断已打过分片探针（只探一次）；_autoSkipCount：本轮自动跳台次数（上限 2）。
@@ -3556,6 +3560,9 @@ public partial class MainWindow : Window
         if (_closing || _isPaused || _pipEffectActive) return;
         if (_current?.Url != ch.Url) return;          // 用户已换台
         if (_player is { IsPlaying: true }) return;   // 已恢复播放
+        // v1.4.65：另一条路径（错误退避）已先重播、正 Opening/Buffering 时别再顶掉它
+        // （缓冲中 IsPlaying 为 false，只查 IsPlaying 拦不住）。读后台缓存不碰原生播放器。
+        if (_cachedPlayerState is VLCState.Opening or VLCState.Buffering) return;
         PlayState.Text = "直播中断，自动重连…";
         await PlayAsync(ch, true);
     }
@@ -3647,9 +3654,11 @@ public partial class MainWindow : Window
                 }
                 // v1.4.16：无备用时先重连同一频道——直播闪断常见，直接跳台是错误体验；
                 // 3 次还不行再跳台（SkipNext）。Playing 事件会清零 _failCount，长期播得住的台不会累积到跳台。
+                if (_errorRetryPending) return; // v1.4.65：已有一次退避重连在排，不重复排
                 PlayState.Text = "播放出错，自动重连…";
                 AppLog.Error($"channel error, reconnect same: [{ch.Name}] {AppConfig.RedactUrlForLog(ch.Url)}");
                 // v1.4.63：错误重连也走退避（旧逻辑立即重播，清单未轮换、撞同一批坏分片）。
+                _errorRetryPending = true;
                 _ = RetryAfterDelayAsync(ch, StreamRecovery.ReconnectDelaySeconds(_failCount));
                 return;
             default: // SkipNext
@@ -3682,9 +3691,13 @@ public partial class MainWindow : Window
     private async Task RetryAfterDelayAsync(ChannelItem ch, int delaySeconds)
     {
         await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
+        _errorRetryPending = false;
         if (_closing || _isPaused || _pipEffectActive) return;
         if (_current?.Url != ch.Url) return;
         if (_player is { IsPlaying: true }) return;
+        // v1.4.65：等待期间另一条路径已重播、正 Opening/Buffering 就取消本次，
+        // 别顶掉正在缓冲的 Media（缓冲中 IsPlaying 为 false）。
+        if (_cachedPlayerState is VLCState.Opening or VLCState.Buffering) return;
         await PlayAsync(ch, true);
     }
 

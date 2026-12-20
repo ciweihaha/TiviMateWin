@@ -31,6 +31,15 @@ public partial class ChannelWindow : Window
     private readonly DispatcherTimer _watchTimer = new() { Interval = TimeSpan.FromSeconds(4) };
     private int _bufferingTicks;
     private int _stopTicks;
+    // v1.4.65：播稳清零 + 触顶降频（与主窗口对齐）。旧逻辑 _endReconnects 只在用户
+    // 手动播放时清零，几小时累计 3 次偶发断流就耗光上限、触顶还停看门狗，之后
+    // 再断永远不自愈。现连续在播 3 tick（约12秒）清零，触顶后每 60 秒慢重试。
+    private int _playingTicks;
+    private DateTime _lastReplayAt = DateTime.MinValue;
+    // v1.4.65：补停滞检测（此前独立窗口只有缓冲/停播，IsPlaying 但画面冻结是盲区，
+    // 主窗口/小窗都有位置停滞看门狗）。位置连续 2 tick 不前进判停滞重播。
+    private long _lastTime = -1;
+    private int _stallTicks;
 
     public ChannelWindow(LibVLC libvlc, int volume, int networkCache, bool useLocalProxy = true)
     {
@@ -52,9 +61,10 @@ public partial class ChannelWindow : Window
     {
         if (_closing || _channel == null) return;
         if (!MainWindow.IsLiveStream(_channel.Url)) return;
-        if (_endReconnects < 3)
+        if (StreamRecovery.WatchdogRetryDue(_endReconnects, 3, _lastReplayAt, DateTime.Now))
         {
             _endReconnects++;
+            _lastReplayAt = DateTime.Now;
             AppLog.Info($"channel window stream ended, replay #{_endReconnects}: [{_channel.Name}]");
             Play(_channel, resetCounter: false);
         }
@@ -70,8 +80,29 @@ public partial class ChannelWindow : Window
             {
                 _bufferingTicks = 0;
                 _stopTicks = 0;
+                var t = _player.Time;
+                if (t > 0 && t == _lastTime)
+                {
+                    _playingTicks = 0; // 位置冻结不算播稳
+                    if (++_stallTicks >= 2 && MainWindow.IsLiveStream(_channel.Url))
+                    {
+                        _stallTicks = 0;
+                        _lastTime = -1;
+                        ReplayFromWatchdog("stall");
+                    }
+                    return;
+                }
+                _stallTicks = 0;
+                _lastTime = t;
+                // v1.4.65：位置前进（或 Time 恒 0 的流连续在播）约 12 秒清零重试计数，
+                // 偶发断流不累计耗光上限。
+                if (StreamRecovery.IsStablePlay(++_playingTicks) && _endReconnects > 0)
+                    _endReconnects = 0;
                 return;
             }
+            _playingTicks = 0;
+            _stallTicks = 0;
+            _lastTime = -1;
             if (!MainWindow.IsLiveStream(_channel.Url)) return;
             var state = _player.State;
             if (state == VLCState.Buffering || state == VLCState.Opening)
@@ -104,16 +135,13 @@ public partial class ChannelWindow : Window
     private void ReplayFromWatchdog(string reason)
     {
         if (_closing || _channel == null) return;
-        if (_endReconnects < 3)
+        // v1.4.65：触顶不再停看门狗永久停手，降频每 60 秒慢重试，源恢复后自己播回来。
+        if (StreamRecovery.WatchdogRetryDue(_endReconnects, 3, _lastReplayAt, DateTime.Now))
         {
             _endReconnects++;
+            _lastReplayAt = DateTime.Now;
             AppLog.Info($"channel window {reason}, replay #{_endReconnects}: [{_channel.Name}]");
             Play(_channel, resetCounter: false);
-        }
-        else
-        {
-            _watchTimer.Stop(); // 触顶停手，不再每 4 秒空转
-            AppLog.Error($"channel window {reason} after retries: [{_channel.Name}]");
         }
     }
 
@@ -123,9 +151,12 @@ public partial class ChannelWindow : Window
         // F6(a)：关闭中不再启动新播放。
         if (_closing) return;
         _channel = ch;
-        if (resetCounter) _endReconnects = 0; // 用户主动播放才清零；自动重播不清零，否则上限永不到
+        if (resetCounter) { _endReconnects = 0; _lastReplayAt = DateTime.MinValue; } // 用户主动播放清零；自动重播不清零（播稳清零见看门狗）
         _bufferingTicks = 0;
         _stopTicks = 0;
+        _playingTicks = 0;
+        _stallTicks = 0;
+        _lastTime = -1;
         _watchTimer.Stop();
         _watchTimer.Start(); // v1.4.64：看门狗随播放启动（自动重播也重启计时）
         Title = ch.Name;

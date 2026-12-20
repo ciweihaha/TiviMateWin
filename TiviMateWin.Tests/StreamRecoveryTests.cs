@@ -288,4 +288,36 @@ public class StreamRecoveryTests
         Assert.True(StreamRecovery.StallRetryDue(3, now.AddSeconds(-60), now));
         Assert.True(StreamRecovery.StallRetryDue(9, now.AddMinutes(-5), now));
     }
+
+    // v1.4.65：小窗/独立窗口看门狗触顶降频——上限内照常重播，触顶后每 60 秒慢重试，
+    // 不再永久停手（源恢复后能自己播回来）。
+    [Fact]
+    public void WatchdogRetryDue_UnderCap_AlwaysDue()
+    {
+        var now = new DateTime(2026, 12, 20, 11, 0, 0, DateTimeKind.Utc);
+        Assert.True(StreamRecovery.WatchdogRetryDue(0, 3, now, now));
+        Assert.True(StreamRecovery.WatchdogRetryDue(2, 3, now, now));
+        Assert.True(StreamRecovery.WatchdogRetryDue(1, 2, now, now));
+    }
+
+    [Fact]
+    public void WatchdogRetryDue_AtCap_SlowRetryEvery60s()
+    {
+        var now = new DateTime(2026, 12, 20, 11, 0, 0, DateTimeKind.Utc);
+        Assert.False(StreamRecovery.WatchdogRetryDue(3, 3, now.AddSeconds(-30), now));
+        Assert.False(StreamRecovery.WatchdogRetryDue(3, 3, now.AddSeconds(-59), now));
+        Assert.True(StreamRecovery.WatchdogRetryDue(3, 3, now.AddSeconds(-60), now));
+        Assert.True(StreamRecovery.WatchdogRetryDue(9, 2, now.AddMinutes(-5), now));
+    }
+
+    // v1.4.65：稳定播放清零——连续 3 tick（约 12 秒）在播才算播稳，
+    // 偶发断流累计的重试计数清零，不再几小时累计耗光上限。
+    [Fact]
+    public void IsStablePlay_ThreeTicks_Stable()
+    {
+        Assert.False(StreamRecovery.IsStablePlay(0));
+        Assert.False(StreamRecovery.IsStablePlay(2));
+        Assert.True(StreamRecovery.IsStablePlay(3));
+        Assert.True(StreamRecovery.IsStablePlay(10));
+    }
 }

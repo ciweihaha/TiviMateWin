@@ -33,6 +33,12 @@ public partial class PipWindow : Window
     private int _pipStallTicks;
     private int _pipStallRetries;
     private int _pipBufferingTicks; // v1.4.64：Buffering/Opening 持续 tick 数，满 5（约20秒）判卡死重播（主窗口 v1.4.63 同款，小窗此前是盲区）
+    // v1.4.65：与主窗口/独立窗口对齐——播稳清零（Time 恒 0 的流旧逻辑永不清零）、
+    // 触顶降频每 60 秒慢重试（旧逻辑触顶停表永久停手）、出错自动退避重播
+    // （旧逻辑 EncounteredError 直接停看门狗等点击，瞬时分片错误也死在那）。
+    private int _pipPlayingTicks;
+    private DateTime _pipLastReplayAt = DateTime.MinValue;
+    private bool _pipErrorRetryPending; // 出错退避重播已排队：看门狗别抢先立即重播撞坏分片
     // 关闭中标志（与 ChannelWindow 的 F6(a) 同款）：Window_Closing 置位后 Play 不再启动新播放，
     // 避免主窗口异步续体在小窗关闭后继续对已释放的播放器 Play。
     private volatile bool _closing;
@@ -209,6 +215,9 @@ public partial class PipWindow : Window
         _pipStallTicks = 0;
         _pipStallRetries = 0;
         _pipBufferingTicks = 0;
+        _pipPlayingTicks = 0;
+        _pipLastReplayAt = DateTime.MinValue;
+        _pipErrorRetryPending = false;
         _pipStallTimer.Stop();
         _pipStallTimer.Start(); // 停滞看门狗开始计时
         StartPlayback(ch);
@@ -268,13 +277,35 @@ public partial class PipWindow : Window
         catch { }
     }
 
-    /// <summary>播放失败：显示文案、停看门狗，等用户点重播（v1.4.15 2-6）。</summary>
+    /// <summary>播放失败（v1.4.65 改）：直播流先按退避自动重播（与主窗口错误路径同款，
+    /// 等清单轮换掉坏分片），触顶/降频期或非直播才显示文案等用户点重播；
+    /// 旧逻辑一出错就停看门狗，瞬时分片 403 也死在那只能手动点。</summary>
     private void OnPipError()
     {
-        if (_closing) return;
-        _pipStallTimer.Stop();
+        if (_closing || _isPaused || _stopped || _currentChannel == null) return;
+        var ch = _currentChannel;
+        if (MainWindow.IsLiveStream(ch.Url) && !_pipErrorRetryPending
+            && StreamRecovery.WatchdogRetryDue(_pipStallRetries, 2, _pipLastReplayAt, DateTime.Now))
+        {
+            _pipStallRetries++;
+            _pipLastReplayAt = DateTime.Now;
+            _pipErrorRetryPending = true;
+            AppLog.Error($"pip playback error, replay #{_pipStallRetries} after backoff: [{ch.Name}]");
+            _ = PipErrorRetryAsync(ch, StreamRecovery.ReconnectDelaySeconds(_pipStallRetries));
+            return;
+        }
         ShowPipStatus("播放失败，点击重播");
-        AppLog.Error($"pip playback error [{_currentChannel?.Name}]");
+        AppLog.Error($"pip playback error [{ch.Name}]");
+    }
+
+    private async Task PipErrorRetryAsync(ChannelItem ch, int delaySeconds)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
+        _pipErrorRetryPending = false;
+        if (_closing || _isPaused || _stopped) return;
+        if (_currentChannel?.Url != ch.Url) return; // 用户已换台
+        try { if (_player.IsPlaying) return; } catch { return; } // 已恢复
+        StartPlayback(ch);
     }
 
     /// <summary>直播流意外播完（v1.4.16）：自动重播同一频道（最多 2 次，与停滞看门狗共用计数），
@@ -283,14 +314,16 @@ public partial class PipWindow : Window
     {
         if (_closing || _isPaused || _stopped || _currentChannel == null) return;
         if (!MainWindow.IsLiveStream(_currentChannel.Url)) return;
-        if (_pipStallRetries < 2)
+        if (StreamRecovery.WatchdogRetryDue(_pipStallRetries, 2, _pipLastReplayAt, DateTime.Now))
         {
             _pipStallRetries++;
+            _pipLastReplayAt = DateTime.Now;
             AppLog.Info($"pip stream ended, replay #{_pipStallRetries}: [{_currentChannel.Name}]");
             StartPlayback(_currentChannel);
         }
         else
         {
+            // 触顶降频期内先提示，看门狗到 60 秒慢重试时自己播回来（不再永久停手）。
             ShowPipStatus("直播中断，点击重播");
             AppLog.Error($"pip stream ended after retries: [{_currentChannel.Name}]");
         }
@@ -332,23 +365,21 @@ public partial class PipWindow : Window
         }
         try
         {
+            if (_pipErrorRetryPending) return; // 出错退避重播已排队，别抢先立即重播
             // v1.4.16 意外停播：停在 Stopped/Ended/Error 态（非缓冲中）且是直播流 → 重播
             // （计入 2 次上限），否则播完/停住是死角，只能手动点重播。
             // Opening/Buffering 态不算停，不动手，避开启动瞬间。
             if (!_player.IsPlaying && (_player.State == VLCState.Stopped || _player.State == VLCState.Ended || _player.State == VLCState.Error)
                 && MainWindow.IsLiveStream(_currentChannel.Url))
             {
-                if (_pipStallRetries < 2)
+                if (StreamRecovery.WatchdogRetryDue(_pipStallRetries, 2, _pipLastReplayAt, DateTime.Now))
                 {
                     _pipStallRetries++;
+                    _pipLastReplayAt = DateTime.Now;
                     AppLog.Info($"pip unexpected stop, replay #{_pipStallRetries}: [{_currentChannel.Name}]");
                     StartPlayback(_currentChannel);
                 }
-                else
-                {
-                    _pipStallTimer.Stop();
-                    ShowPipStatus("直播中断，点击重播");
-                }
+                else ShowPipStatus("直播中断，点击重播"); // 降频期提示，60 秒到点看门狗慢重试
                 _pipStallTicks = 0; _pipLastTime = -1;
                 return;
             }
@@ -360,50 +391,55 @@ public partial class PipWindow : Window
                 if (StreamRecovery.IsBufferingStuck(++_pipBufferingTicks))
                 {
                     _pipBufferingTicks = 0;
-                    if (_pipStallRetries < 2)
+                    if (StreamRecovery.WatchdogRetryDue(_pipStallRetries, 2, _pipLastReplayAt, DateTime.Now))
                     {
                         _pipStallRetries++;
+                        _pipLastReplayAt = DateTime.Now;
                         AppLog.Info($"pip buffering stuck, replay #{_pipStallRetries}: [{_currentChannel.Name}]");
                         StartPlayback(_currentChannel);
                     }
-                    else
-                    {
-                        _pipStallTimer.Stop();
-                        ShowPipStatus("直播中断，点击重播");
-                        AppLog.Error($"pip buffering stuck after retries: [{_currentChannel.Name}]");
-                    }
+                    else ShowPipStatus("直播中断，点击重播"); // 降频期提示，60 秒到点慢重试
                 }
                 _pipStallTicks = 0; _pipLastTime = -1;
                 return;
             }
             _pipBufferingTicks = 0;
-            if (!_player.IsPlaying) { _pipStallTicks = 0; _pipLastTime = -1; return; }
+            if (!_player.IsPlaying) { _pipStallTicks = 0; _pipLastTime = -1; _pipPlayingTicks = 0; return; }
             var t = _player.Time;
-            if (t <= 0) { _pipStallTicks = 0; _pipLastTime = -1; return; }
+            if (t <= 0)
+            {
+                // Time 恒 0 的流没法靠位置前进判播稳：连续在播约 12 秒清零重试计数
+                // （旧逻辑这类流计数永不清零，累计耗光上限）。位置冻结的流 t>0 不走这里，
+                // 不会把停滞失败链误清零。
+                _pipStallTicks = 0; _pipLastTime = -1;
+                if (StreamRecovery.IsStablePlay(++_pipPlayingTicks) && _pipStallRetries > 0)
+                    _pipStallRetries = 0;
+                return;
+            }
             if (t == _pipLastTime)
             {
+                _pipPlayingTicks = 0; // 位置冻结不算播稳
                 if (++_pipStallTicks >= 2)
                 {
                     _pipStallTicks = 0;
-                    if (_pipStallRetries < 2)
+                    if (StreamRecovery.WatchdogRetryDue(_pipStallRetries, 2, _pipLastReplayAt, DateTime.Now))
                     {
                         _pipStallRetries++;
+                        _pipLastReplayAt = DateTime.Now;
                         AppLog.Info($"pip stall detected, replay #{_pipStallRetries}: [{_currentChannel.Name}]");
                         StartPlayback(_currentChannel);
                     }
-                    else
-                    {
-                        _pipStallTimer.Stop();
-                        ShowPipStatus("直播停滞，点击重播");
-                        AppLog.Error($"pip stall persists after retries: [{_currentChannel.Name}]");
-                    }
+                    else ShowPipStatus("直播停滞，点击重播"); // 降频期提示，60 秒到点慢重试
                 }
             }
             else
             {
                 _pipStallTicks = 0;
                 _pipBufferingTicks = 0;
-                if (_pipStallRetries > 0) _pipStallRetries = 0; // 恢复后计数清零
+                // v1.4.65：位置持续前进约 12 秒才清零（旧逻辑前进 1 tick 就清零，
+                // Playing 闪一下又断的失败链会被误清、绕过上限，与主窗口播稳 10 秒同理）。
+                if (StreamRecovery.IsStablePlay(++_pipPlayingTicks) && _pipStallRetries > 0)
+                    _pipStallRetries = 0;
             }
             _pipLastTime = t;
         }
