@@ -117,6 +117,31 @@ public partial class ChannelWindow : Window
         if (_closing || _channel == null || _errorRetryPending) return; // 出错退避已排队，看门狗别抢先立即重播撞坏分片
         try
         {
+            // v1.4.67：Buffering/Opening 计时不以 IsPlaying 为前提（与主窗口对齐）——
+            // 旧逻辑先走 IsPlaying 分支，Time 恒 0 且状态 Buffering 时只累计播稳
+            // tick、永不判卡死。位置还在前进的 tick 不计数防误杀。
+            var state0 = _player.State;
+            if (MainWindow.IsLiveStream(_channel.Url)
+                && (state0 == VLCState.Buffering || state0 == VLCState.Opening))
+            {
+                _stopTicks = 0;
+                _playingTicks = 0; // 缓冲中不算播稳
+                var bt = _player.IsPlaying ? _player.Time : -1;
+                if (!StreamRecovery.BufferingTickCounts(bt, _lastTime))
+                {
+                    _bufferingTicks = 0;
+                    _lastTime = bt;
+                    return;
+                }
+                _lastTime = bt;
+                _stallTicks = 0;
+                if (StreamRecovery.IsBufferingStuck(++_bufferingTicks))
+                {
+                    _bufferingTicks = 0;
+                    ReplayFromWatchdog("buffering stuck");
+                }
+                return;
+            }
             if (_player.IsPlaying)
             {
                 _bufferingTicks = 0;

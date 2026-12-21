@@ -398,9 +398,20 @@ public partial class PipWindow : Window
             }
             // v1.4.64 缓冲超时：停在 Buffering/Opening 约 20 秒判卡死重播（计入 2 次上限），
             // 旧逻辑对这两个状态不监控，小窗无限缓冲只能手动点重播。
-            if (!_player.IsPlaying && (_player.State == VLCState.Buffering || _player.State == VLCState.Opening)
+            // v1.4.67：与主窗口对齐，不再以 !IsPlaying 为前提（重缓冲时 IsPlaying
+            // 可能为 true，旧前提永不触发）；位置还在前进的 tick 不计数防误杀。
+            if ((_player.State == VLCState.Buffering || _player.State == VLCState.Opening)
                 && MainWindow.IsLiveStream(_currentChannel.Url))
             {
+                _pipPlayingTicks = 0; // 缓冲中不算播稳（v1.4.67）
+                var bt = _player.IsPlaying ? _player.Time : -1;
+                if (!StreamRecovery.BufferingTickCounts(bt, _pipLastTime))
+                {
+                    _pipBufferingTicks = 0;
+                    _pipLastTime = bt;
+                    return;
+                }
+                _pipLastTime = bt;
                 if (StreamRecovery.IsBufferingStuck(++_pipBufferingTicks))
                 {
                     _pipBufferingTicks = 0;
@@ -413,7 +424,7 @@ public partial class PipWindow : Window
                     }
                     else ShowPipStatus("直播中断，点击重播"); // 降频期提示，60 秒到点慢重试
                 }
-                _pipStallTicks = 0; _pipLastTime = -1;
+                _pipStallTicks = 0; // _pipLastTime 保留 bt，下一 tick 比位置是否前进（v1.4.67）
                 return;
             }
             _pipBufferingTicks = 0;

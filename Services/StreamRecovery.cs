@@ -77,4 +77,57 @@ public static class StreamRecovery
     public static bool IsStablePlayDuration(DateTime playingSinceUtc, DateTime nowUtc)
         => playingSinceUtc != DateTime.MinValue
            && (nowUtc - playingSinceUtc).TotalSeconds >= StablePlayResetSeconds;
+
+    // v1.4.67 直播停滞不恢复（2026-12-21 笔记本 CCTV财经画面冻住、底部「连接中…」、
+    // 时间 00:00，后端清单序号正常推进）：看门狗三处盲区——
+    // ① Buffering/Opening 超时分支要求 !IsPlaying，libvlc 重缓冲/重连时 IsPlaying
+    //    可能为 true，分支永不触发；② Time 恒 0 时直接跳过停滞检测；
+    // ③ 后台进度读阻塞时缓存变旧，注释说超 8 秒算停滞、代码却没查缓存年龄。
+    // 修法纯逻辑如下，MainWindow/PipWindow/ChannelWindow 共用。
+
+    /// <summary>是否该给 Buffering/Opening 计时（v1.4.67）：故意不带 IsPlaying
+    /// 参数——重缓冲时 IsPlaying 可能为 true，旧逻辑以它为前提导致永不判卡死。
+    /// 暂停/小窗效果（主播放器故意停着）仍排除，非直播不自动重连。</summary>
+    public static bool ShouldCountBuffering(bool hasCurrent, bool isPaused,
+        bool pipEffectActive, bool isLive, bool isBufferingOrOpening)
+        => hasCurrent && !isPaused && !pipEffectActive && isLive && isBufferingOrOpening;
+
+    /// <summary>Buffering 这一 tick 是否算卡住（v1.4.67）：位置还在前进说明画面
+    /// 在出（个别流状态停在 Buffering 但正常播），不计数防误杀；位置冻结或
+    /// Time 恒 0（没法证明在前进）才计数，满 BufferingStuckTicks 判卡死。</summary>
+    public static bool BufferingTickCounts(long timeMs, long lastTimeMs)
+        => !(timeMs > 0 && lastTimeMs > 0 && timeMs != lastTimeMs);
+
+    // 后台进度读阻塞判定：进度每 500ms 读一次，缓存 12 秒没更新说明原生读
+    // 本身卡住了（流卡住时 get_time/is_playing 阻塞，v1.4.37 转储已证实），
+    // 此时缓存里的状态/位置全是旧的，拿它判断没有意义，直接判播放器卡死重连。
+    public const int PlayerReadStaleSeconds = 12;
+    public static bool IsPlayerReadStale(DateTime readAtUtc, DateTime nowUtc)
+        => readAtUtc != DateTime.MinValue
+           && (nowUtc - readAtUtc).TotalSeconds >= PlayerReadStaleSeconds;
+
+    // Time 恒 0 的流没法靠位置判停滞，改看缓冲百分比：百分比停在 <100 且
+    // 20 秒没变化（与 Buffering 超时同一口径）判卡死；正常播放的 Time 恒 0
+    // 流百分比到 100（Playing 事件清到 100），不会误杀；百分比还在变化
+    // （正常缓冲中）也不判。
+    public const int ZeroTimeBufferStuckSeconds = 20;
+    public static bool IsZeroTimeBufferStalled(long timeMs, float bufferPercent,
+        DateTime bufferPercentChangedAtUtc, DateTime nowUtc)
+        => timeMs <= 0
+           && bufferPercent >= 0 && bufferPercent < 100
+           && bufferPercentChangedAtUtc != DateTime.MinValue
+           && (nowUtc - bufferPercentChangedAtUtc).TotalSeconds >= ZeroTimeBufferStuckSeconds;
+
+    /// <summary>Time 恒 0 时能否走播稳清零（v1.4.67）：缓冲百分比停在 &lt;100
+    /// 说明还在重缓冲，不算播稳、不能清失败链；百分比未知（没收到过缓冲
+    /// 事件）或已到 100 才清。</summary>
+    public static bool CanResetStableChainZeroTime(float bufferPercent)
+        => bufferPercent < 0 || bufferPercent >= 100;
+
+    /// <summary>看门狗判卡死后排的延迟重连，到期时是否已真恢复可取消
+    /// （v1.4.67）：旧逻辑 IsPlaying 为真就取消——而判卡死的前提正是
+    /// IsPlaying 可能为真却冻住，取消等于把修复抵消。真恢复的口径：
+    /// 后台读缓存新鲜（读没卡住）且状态已回到 Playing。</summary>
+    public static bool WatchdogReconnectRecovered(bool cacheFresh, bool statePlaying)
+        => cacheFresh && statePlaying;
 }

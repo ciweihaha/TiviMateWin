@@ -323,6 +323,10 @@ public partial class MainWindow : Window
     private bool _cachedIsPlaying;               // 后台读到的最新 IsPlaying
     private VLCState _cachedPlayerState = VLCState.NothingSpecial; // 后台读到的最新 State
     private DateTime _cachedPlayerReadAt = DateTime.MinValue;      // 上次后台读返回的时间（UTC）
+    // v1.4.67：Time 恒 0 的流靠缓冲百分比判停滞——记最近一次百分比（-1=未知）
+    // 与它上次变化的时刻；Playing 事件清到 100，百分比停在 <100 超 20 秒判卡死。
+    private float _lastBufferPercent = -1;
+    private DateTime _lastBufferPercentChangedAtUtc = DateTime.MinValue;
     private string _aspectRatio = "";   // 画面比例（空=原始，16:9/4:3/拉伸）
     private float _playbackRate = 1.0f; // 倍速
     private string _sortMode = "号码";  // 频道排序：号码/名称
@@ -846,11 +850,21 @@ public partial class MainWindow : Window
                 // 只记时间，不清零失败计数：持续播满 10 秒才算真正播起来（见看门狗），
                 // 硬解失败时 Playing 闪一下就断，立即清零会让重连上限永不到、无限循环。
                 _lastPlayingAt = DateTime.UtcNow;
+                _lastBufferPercent = 100;   // v1.4.67：播起来了，缓冲百分比清到 100
+                _lastBufferPercentChangedAtUtc = DateTime.MinValue;
                 PlayState.Text = "播放中";
                 ShowOsd();
             });
             _player.Buffering += (_, args) => Dispatcher.BeginInvoke(() =>
             {
+                // v1.4.67：先记百分比再去重——Time 恒 0 的流靠百分比是否冻住判停滞。
+                // 只在变化 ≥1 个百分点时更新变化时刻：百分比缓慢爬升会累积触发，
+                // 同值事件连发不会把冻住的百分比刷成"还在动"。
+                if (_lastBufferPercent < 0 || Math.Abs(args.Cache - _lastBufferPercent) >= 1)
+                {
+                    _lastBufferPercent = args.Cache;
+                    _lastBufferPercentChangedAtUtc = DateTime.UtcNow;
+                }
                 var txt = args.Cache < 100 ? $"缓冲中 {args.Cache:F0}%" : "播放中";
                 if (PlayState.Text == txt) return;   // 高频事件去重，避免无效 UI 刷新
                 PlayState.Text = txt;
@@ -1286,6 +1300,8 @@ public partial class MainWindow : Window
         _lastMediaTime = -1;                  // 停滞看门狗重新计位
         _stallTicks = 0;
         _bufferingTicks = 0;
+        _lastBufferPercent = -1;              // v1.4.67：新播放缓冲百分比重新记
+        _lastBufferPercentChangedAtUtc = DateTime.MinValue;
 
         // v1.4.33：换台前记下是不是新台；只有真正切到别的台才把翻译手动强制清零恢复自动
         // （同台重播/看门狗重连不恢复，让用户在同一台上做的强制开/关保持）。
@@ -3497,7 +3513,7 @@ public partial class MainWindow : Window
     /// Refused=关闭中/暂停/小窗效果，不处理。</summary>
     internal enum ReconnectOutcome { Queued, AlreadyPending, AutoSkipped, HardwareFallback, Capped, Refused }
 
-    private ReconnectOutcome TryAutoReconnect(ChannelItem ch)
+    private ReconnectOutcome TryAutoReconnect(ChannelItem ch, bool stuckForce = false)
     {
         if (_closing || _isPaused || _pipEffectActive) return ReconnectOutcome.Refused;
         if (_reconnectPending) return ReconnectOutcome.AlreadyPending;   // 已有一次延迟重连在排队，不重复排
@@ -3536,7 +3552,9 @@ public partial class MainWindow : Window
         }
         _lastAutoReconnectUtc = DateTime.UtcNow;
         _reconnectPending = true;
-        _ = ReconnectAfterDelayAsync(ch);
+        // v1.4.67：记下排队时的播放代号——等待期间有新播放（手动换台/别的路径
+        // 重播）时，判卡死的延迟重连到期不再顶掉它，新播放自有看门狗盯着。
+        _ = ReconnectAfterDelayAsync(ch, stuckForce, _playSeq);
         return ReconnectOutcome.Queued;
     }
 
@@ -3553,17 +3571,33 @@ public partial class MainWindow : Window
     /// <summary>延迟重连：按退避表等（4/8/15/30/60 秒）再重播同一直播频道。
     /// HLS 清单 3 秒一刷，首等 4 秒足够轮换掉刚失败的分片；连续失败越等越久，
     /// 不撞同一批坏分片。等待期间用户换台或已恢复播放则取消本次重连。</summary>
-    private async Task ReconnectAfterDelayAsync(ChannelItem ch)
+    private async Task ReconnectAfterDelayAsync(ChannelItem ch, bool stuckForce = false, int queuedPlaySeq = -1)
     {
         await Task.Delay(TimeSpan.FromSeconds(
             StreamRecovery.ReconnectDelaySeconds(_autoReconnectCount)));
         _reconnectPending = false;
         if (_closing || _isPaused || _pipEffectActive) return;
         if (_current?.Url != ch.Url) return;          // 用户已换台
-        if (_player is { IsPlaying: true }) return;   // 已恢复播放
-        // v1.4.65：另一条路径（错误退避）已先重播、正 Opening/Buffering 时别再顶掉它
-        // （缓冲中 IsPlaying 为 false，只查 IsPlaying 拦不住）。读后台缓存不碰原生播放器。
-        if (_cachedPlayerState is VLCState.Opening or VLCState.Buffering) return;
+        if (stuckForce)
+        {
+            // v1.4.67：看门狗判卡死排的重连——冻住时 IsPlaying 本来就可能为 true、
+            // 状态本来就在 Buffering/Opening，旧的两条取消条件会把修复抵消。
+            // 只在真恢复时取消：后台读缓存新鲜且状态回到 Playing（读缓存不碰
+            // 原生播放器，读阻塞时 UI 线程查 IsPlaying 反而会冻界面）。
+            // 等待期间已有新播放（代号变了）也取消，不顶掉它。
+            if (queuedPlaySeq >= 0 && _playSeq != queuedPlaySeq) return;
+            var cacheFresh = _cachedPlayerReadAt != DateTime.MinValue
+                && !StreamRecovery.IsPlayerReadStale(_cachedPlayerReadAt, DateTime.UtcNow);
+            if (StreamRecovery.WatchdogReconnectRecovered(
+                    cacheFresh, _cachedPlayerState == VLCState.Playing)) return;
+        }
+        else
+        {
+            if (_player is { IsPlaying: true }) return;   // 已恢复播放
+            // v1.4.65：另一条路径（错误退避）已先重播、正 Opening/Buffering 时别再顶掉它
+            // （缓冲中 IsPlaying 为 false，只查 IsPlaying 拦不住）。读后台缓存不碰原生播放器。
+            if (_cachedPlayerState is VLCState.Opening or VLCState.Buffering) return;
+        }
         PlayState.Text = "直播中断，自动重连…";
         await PlayAsync(ch, true);
     }
@@ -3740,30 +3774,63 @@ public partial class MainWindow : Window
         if (_closing) return;
         if (_player is null) return;
         // v1.4.37：UI 线程不再读播放器——get_time/is_playing/get_state 都是原生调用，
-        // 流卡住时会在 UI 线程上阻塞（转储证实）。只读后台进度缓存：Time 不前进，或缓存
-        // 超过 8 秒没更新（读本身卡住了），都算停滞。
+        // 流卡住时会在 UI 线程上阻塞（转储证实）。只读后台进度缓存。
         if (_cachedPlayerReadAt == DateTime.MinValue) return; // 后台还没读到过，等一轮
+        var nowUtc = DateTime.UtcNow;
+        // v1.4.67 缓存读阻塞：进度每 500ms 读一次，缓存 12 秒没更新说明后台原生读
+        // 本身卡住了，缓存里的状态/位置全是旧的——旧注释说超 8 秒算停滞、代码却
+        // 没查缓存年龄，看门狗拿旧状态判断，画面冻住永不恢复。直播未暂停/非小窗
+        // 效果/没在拖进度条时直接判播放器卡死重连（重连上限与触顶降频照常管住）。
+        if (_current != null && !_isPaused && !_pipEffectActive && !_seekDragging
+            && IsLiveStream(_current.Url)
+            && StreamRecovery.IsPlayerReadStale(_cachedPlayerReadAt, nowUtc))
+        {
+            switch (TryAutoReconnect(_current, stuckForce: true))
+            {
+                case ReconnectOutcome.Queued:
+                    PlayState.Text = "直播停滞，自动重连…";
+                    AppLog.Info($"player read stale {(nowUtc - _cachedPlayerReadAt).TotalSeconds:F0}s, reconnect: [{_current.Name}]");
+                    break;
+                case ReconnectOutcome.AlreadyPending:
+                    PlayState.Text = "直播停滞，自动重连…";
+                    break;
+                case ReconnectOutcome.Capped:
+                    PlayState.Text = StreamRecovery.CannotPlayText;
+                    break;
+            }
+            return;
+        }
         var isPlaying = _cachedIsPlaying;
         var state = _cachedPlayerState;
-        // v1.4.16 意外停播：播放器停在 Stopped/Ended/Error 态、当前频道是直播流、不是暂停/
-        // 小窗效果 → 自动重连。原来 !IsPlaying 就直接 return，播完/停住只能手动重进。
-        // 连续 2 次（8 秒）仍停才动手，避开启动/切台/停止的瞬间状态；小窗效果时主播放器
-        // 是故意停着的，必须排除（_pipEffectActive）。
         // v1.4.63 缓冲超时：停在 Buffering/Opening 约 20 秒（5 tick）判卡死重连。
-        // 旧逻辑对这两个状态不监控，无限缓冲只能手动重进（直播卡顿主诉之一）。
-        if (!isPlaying && _current != null && !_isPaused && !_pipEffectActive
-            && (state == VLCState.Buffering || state == VLCState.Opening)
-            && IsLiveStream(_current.Url))
+        // v1.4.67：不再以 !IsPlaying 为前提——libvlc 重缓冲/重连时 IsPlaying 可能
+        // 为 true，旧前提让这一分支永不触发（CCTV财经冻住+「连接中…」事故）。
+        // 暂停/小窗效果仍排除；位置还在前进的 tick 不计数（状态停在 Buffering
+        // 但画面在出的流不误杀），位置冻结/Time 恒 0 才计数。
+        if (StreamRecovery.ShouldCountBuffering(_current != null, _isPaused, _pipEffectActive,
+                _current != null && IsLiveStream(_current.Url),
+                state == VLCState.Buffering || state == VLCState.Opening))
         {
+            var bt = _cachedPlayerTime;
+            if (!StreamRecovery.BufferingTickCounts(bt, _lastMediaTime))
+            {
+                _bufferingTicks = 0;      // 位置在前进，画面在出
+                _lastMediaTime = bt;
+                ResetFailureChainIfStable();
+                return;
+            }
+            _lastMediaTime = bt;
             if (StreamRecovery.IsBufferingStuck(++_bufferingTicks))
             {
                 _bufferingTicks = 0;
-                switch (TryAutoReconnect(_current))
+                switch (TryAutoReconnect(_current!, stuckForce: true))
                 {
                     case ReconnectOutcome.Queued:
+                        PlayState.Text = "缓冲超时，自动重连…";
+                        AppLog.Info($"buffering stuck, reconnect: [{_current!.Name}]");
+                        break;
                     case ReconnectOutcome.AlreadyPending:
                         PlayState.Text = "缓冲超时，自动重连…";
-                        AppLog.Info($"buffering stuck, reconnect: [{_current.Name}]");
                         break;
                     case ReconnectOutcome.Capped:
                         PlayState.Text = StreamRecovery.CannotPlayText;
@@ -3773,6 +3840,10 @@ public partial class MainWindow : Window
             return;
         }
         _bufferingTicks = 0;
+        // v1.4.16 意外停播：播放器停在 Stopped/Ended/Error 态、当前频道是直播流、不是暂停/
+        // 小窗效果 → 自动重连。原来 !IsPlaying 就直接 return，播完/停住只能手动重进。
+        // 连续 2 次（8 秒）仍停才动手，避开启动/切台/停止的瞬间状态；小窗效果时主播放器
+        // 是故意停着的，必须排除（_pipEffectActive）。
         if (!isPlaying && _current != null && !_isPaused && !_pipEffectActive
             && (state == VLCState.Stopped || state == VLCState.Ended || state == VLCState.Error)
             && IsLiveStream(_current.Url))
@@ -3814,12 +3885,34 @@ public partial class MainWindow : Window
         var t = _cachedPlayerTime;
         if (t <= 0)
         {
-            // 部分流 Time 恒 0，位置停滞没法监控，跳过防误判；但播稳清零必须照走
-            // （v1.4.66，见 StreamRecovery.IsStablePlayDuration）——旧逻辑直接 return，
-            // 这类流失败链永不清零。IsPlaying 为真且 Playing 后满 10 秒即算播稳，
-            // 与小窗/独立窗口连续在播约 12 秒清零同一口径。
+            // 部分流 Time 恒 0，位置停滞没法监控。v1.4.67：改看缓冲百分比——
+            // 百分比停在 <100 且 20 秒没变化判卡死重连（状态在 Buffering/Opening
+            // 的已由上面的缓冲超时分支管住，这里管状态看似 Playing、百分比却
+            // 冻住的）；正常播放的 Time 恒 0 流百分比到 100，不误杀。播稳清零
+            // 照走（v1.4.66），但百分比停在 <100 时不算播稳、不清失败链。
             _stallTicks = 0; _lastMediaTime = -1;
-            ResetFailureChainIfStable();
+            if (_current != null && !_isPaused && !_pipEffectActive
+                && IsLiveStream(_current.Url)
+                && StreamRecovery.IsZeroTimeBufferStalled(t, _lastBufferPercent,
+                    _lastBufferPercentChangedAtUtc, nowUtc))
+            {
+                switch (TryAutoReconnect(_current, stuckForce: true))
+                {
+                    case ReconnectOutcome.Queued:
+                        PlayState.Text = "直播停滞，自动重连…";
+                        AppLog.Info($"zero-time buffer stalled at {_lastBufferPercent:F0}%, reconnect: [{_current.Name}]");
+                        break;
+                    case ReconnectOutcome.AlreadyPending:
+                        PlayState.Text = "直播停滞，自动重连…";
+                        break;
+                    case ReconnectOutcome.Capped:
+                        PlayState.Text = StreamRecovery.CannotPlayText;
+                        break;
+                }
+                return;
+            }
+            if (StreamRecovery.CanResetStableChainZeroTime(_lastBufferPercent))
+                ResetFailureChainIfStable();
             return;
         }
 

@@ -341,6 +341,15 @@ public static class SelfTest
             lines.Add(StreamRecovery.IsStablePlayDuration(stableStart, stableStart.AddSeconds(10)) ? "PASS 播稳清零-满10秒算播稳" : "FAIL 播稳清零-满10秒算播稳");
             lines.Add(!StreamRecovery.IsStablePlayDuration(stableStart, stableStart.AddSeconds(5)) ? "PASS 播稳清零-未满10秒不清零" : "FAIL 播稳清零-未满10秒不清零");
             lines.Add(!StreamRecovery.IsStablePlayDuration(DateTime.MinValue, stableStart) ? "PASS 播稳清零-从未播过不清零" : "FAIL 播稳清零-从未播过不清零");
+            // v1.4.67：停滞看门狗盲区——Buffering 计时不以 IsPlaying 为前提、缓存读
+            // 阻塞判卡死、Time 恒 0 看缓冲百分比（正常 Time 恒 0 流不误杀）。
+            lines.Add(StreamRecovery.ShouldCountBuffering(true, false, false, true, true) ? "PASS 缓冲计时-直播缓冲中计数" : "FAIL 缓冲计时-直播缓冲中计数");
+            lines.Add(!StreamRecovery.ShouldCountBuffering(true, true, false, true, true) && !StreamRecovery.ShouldCountBuffering(true, false, true, true, true) ? "PASS 缓冲计时-暂停小窗排除" : "FAIL 缓冲计时-暂停小窗排除");
+            lines.Add(!StreamRecovery.BufferingTickCounts(8000, 4000) && StreamRecovery.BufferingTickCounts(0, -1) ? "PASS 缓冲计时-位置前进不计数恒0计数" : "FAIL 缓冲计时-位置前进不计数恒0计数");
+            lines.Add(StreamRecovery.IsPlayerReadStale(stableStart, stableStart.AddSeconds(12)) && !StreamRecovery.IsPlayerReadStale(stableStart, stableStart.AddSeconds(5)) ? "PASS 缓存读阻塞-12秒判卡死" : "FAIL 缓存读阻塞-12秒判卡死");
+            lines.Add(StreamRecovery.IsZeroTimeBufferStalled(0, 40f, stableStart, stableStart.AddSeconds(20)) ? "PASS 恒0停滞-百分比冻住判卡死" : "FAIL 恒0停滞-百分比冻住判卡死");
+            lines.Add(!StreamRecovery.IsZeroTimeBufferStalled(0, 100f, stableStart, stableStart.AddHours(2)) ? "PASS 恒0停滞-正常播放不误杀" : "FAIL 恒0停滞-正常播放不误杀");
+            lines.Add(StreamRecovery.WatchdogReconnectRecovered(true, true) && !StreamRecovery.WatchdogReconnectRecovered(false, true) ? "PASS 判卡死重连-真恢复才取消" : "FAIL 判卡死重连-真恢复才取消");
             lines.Add(HlsSegmentProbe.TryGetFirstSegmentUrl("#EXTM3U\n#EXTINF:5,\nhttps://x/y.ts\n", "https://h/p.m3u8", out var segA) && segA == "https://x/y.ts"
                 ? "PASS 分片探针-取首个分片" : "FAIL 分片探针-取首个分片");
             lines.Add(HlsSegmentProbe.TryGetFirstSegmentUrl("#EXTM3U\n#EXTINF:5,\nseg-1.ts\n", "https://h/dir/p.m3u8", out var segB) && segB == "https://h/dir/seg-1.ts"

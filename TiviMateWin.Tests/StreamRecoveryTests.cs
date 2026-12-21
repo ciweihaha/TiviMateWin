@@ -339,4 +339,107 @@ public class StreamRecoveryTests
         var now = new DateTime(2026, 12, 21, 5, 0, 0, DateTimeKind.Utc);
         Assert.False(StreamRecovery.IsStablePlayDuration(DateTime.MinValue, now));
     }
+
+    // v1.4.67：直播停滞不恢复——Buffering 计时不以 IsPlaying 为前提
+    // （判定函数根本不收 IsPlaying），暂停/小窗/非直播仍排除。
+    [Fact]
+    public void ShouldCountBuffering_LiveBuffering_CountsRegardlessOfPlaying()
+    {
+        Assert.True(StreamRecovery.ShouldCountBuffering(
+            hasCurrent: true, isPaused: false, pipEffectActive: false,
+            isLive: true, isBufferingOrOpening: true));
+    }
+
+    [Fact]
+    public void ShouldCountBuffering_ExcludedCases_DoNotCount()
+    {
+        // 暂停（含新窗口暂停主窗口）/小窗效果：主播放器故意停着，不判卡死
+        Assert.False(StreamRecovery.ShouldCountBuffering(true, true, false, true, true));
+        Assert.False(StreamRecovery.ShouldCountBuffering(true, false, true, true, true));
+        // 非直播/无当前台/不在 Buffering·Opening：不计数
+        Assert.False(StreamRecovery.ShouldCountBuffering(true, false, false, false, true));
+        Assert.False(StreamRecovery.ShouldCountBuffering(false, false, false, true, true));
+        Assert.False(StreamRecovery.ShouldCountBuffering(true, false, false, true, false));
+    }
+
+    [Fact]
+    public void BufferingTickCounts_TimeAdvancing_NotStuck()
+    {
+        // 状态停在 Buffering 但位置在前进 = 画面在出，不计数防误杀
+        Assert.False(StreamRecovery.BufferingTickCounts(8000, 4000));
+        Assert.False(StreamRecovery.BufferingTickCounts(4000, 8000));
+    }
+
+    [Fact]
+    public void BufferingTickCounts_FrozenOrZeroTime_Counts()
+    {
+        Assert.True(StreamRecovery.BufferingTickCounts(4000, 4000)); // 位置冻结
+        Assert.True(StreamRecovery.BufferingTickCounts(0, -1));      // Time 恒 0
+        Assert.True(StreamRecovery.BufferingTickCounts(0, 0));
+        Assert.True(StreamRecovery.BufferingTickCounts(-1, -1));     // 还没读到位置
+        Assert.True(StreamRecovery.BufferingTickCounts(4000, -1));   // 首 tick 无对照，先计数
+    }
+
+    // v1.4.67：后台进度读阻塞——缓存 12 秒没更新判播放器卡死。
+    [Fact]
+    public void IsPlayerReadStale_TwelveSeconds_Stale()
+    {
+        var now = new DateTime(2026, 12, 21, 20, 8, 0, DateTimeKind.Utc);
+        Assert.False(StreamRecovery.IsPlayerReadStale(now.AddSeconds(-11.9), now));
+        Assert.True(StreamRecovery.IsPlayerReadStale(now.AddSeconds(-12), now));
+        Assert.True(StreamRecovery.IsPlayerReadStale(now.AddMinutes(-5), now));
+        Assert.Equal(12, StreamRecovery.PlayerReadStaleSeconds);
+    }
+
+    [Fact]
+    public void IsPlayerReadStale_NeverRead_NotStale()
+    {
+        var now = new DateTime(2026, 12, 21, 20, 8, 0, DateTimeKind.Utc);
+        Assert.False(StreamRecovery.IsPlayerReadStale(DateTime.MinValue, now));
+        Assert.False(StreamRecovery.IsPlayerReadStale(now, now));
+    }
+
+    // v1.4.67：Time 恒 0 结合缓冲百分比判停滞，不误杀正常播放的 Time 恒 0 流。
+    [Fact]
+    public void IsZeroTimeBufferStalled_PercentFrozenUnder100_Stalled()
+    {
+        var now = new DateTime(2026, 12, 21, 20, 8, 0, DateTimeKind.Utc);
+        Assert.True(StreamRecovery.IsZeroTimeBufferStalled(0, 40f, now.AddSeconds(-20), now));
+        Assert.True(StreamRecovery.IsZeroTimeBufferStalled(-1, 0f, now.AddMinutes(-2), now));
+        Assert.Equal(20, StreamRecovery.ZeroTimeBufferStuckSeconds);
+    }
+
+    [Fact]
+    public void IsZeroTimeBufferStalled_NormalZeroTimeStream_NotStalled()
+    {
+        var now = new DateTime(2026, 12, 21, 20, 8, 0, DateTimeKind.Utc);
+        // 正常播放：百分比到 100（Playing 清到 100），多久都不判
+        Assert.False(StreamRecovery.IsZeroTimeBufferStalled(0, 100f, now.AddHours(-2), now));
+        // 百分比未知（没收到过缓冲事件）：不判
+        Assert.False(StreamRecovery.IsZeroTimeBufferStalled(0, -1f, DateTime.MinValue, now));
+        // 百分比还在变化（正常缓冲中，未满 20 秒）：不判
+        Assert.False(StreamRecovery.IsZeroTimeBufferStalled(0, 40f, now.AddSeconds(-19.9), now));
+        // Time 在走的流走位置停滞分支，不走这一条
+        Assert.False(StreamRecovery.IsZeroTimeBufferStalled(5000, 40f, now.AddMinutes(-2), now));
+    }
+
+    [Fact]
+    public void CanResetStableChainZeroTime_RebufferingUnder100_NoReset()
+    {
+        Assert.False(StreamRecovery.CanResetStableChainZeroTime(40f));
+        Assert.False(StreamRecovery.CanResetStableChainZeroTime(99f));
+        Assert.True(StreamRecovery.CanResetStableChainZeroTime(100f));
+        Assert.True(StreamRecovery.CanResetStableChainZeroTime(-1f));
+    }
+
+    // v1.4.67：判卡死排的延迟重连只在真恢复（缓存新鲜+状态 Playing）时取消，
+    // 不能再因 IsPlaying 为真就取消（冻住时 IsPlaying 本来就可能为真）。
+    [Fact]
+    public void WatchdogReconnectRecovered_OnlyFreshCacheAndPlaying()
+    {
+        Assert.True(StreamRecovery.WatchdogReconnectRecovered(cacheFresh: true, statePlaying: true));
+        Assert.False(StreamRecovery.WatchdogReconnectRecovered(cacheFresh: true, statePlaying: false));
+        Assert.False(StreamRecovery.WatchdogReconnectRecovered(cacheFresh: false, statePlaying: true));
+        Assert.False(StreamRecovery.WatchdogReconnectRecovered(cacheFresh: false, statePlaying: false));
+    }
 }
