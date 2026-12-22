@@ -3844,8 +3844,10 @@ public partial class MainWindow : Window
         // 小窗效果 → 自动重连。原来 !IsPlaying 就直接 return，播完/停住只能手动重进。
         // 连续 2 次（8 秒）仍停才动手，避开启动/切台/停止的瞬间状态；小窗效果时主播放器
         // 是故意停着的，必须排除（_pipEffectActive）。
-        if (!isPlaying && _current != null && !_isPaused && !_pipEffectActive
-            && (state == VLCState.Stopped || state == VLCState.Ended || state == VLCState.Error)
+        if (_current != null && !_isPaused && !_pipEffectActive
+            && StreamRecovery.IsStopLikeState(isPlaying,
+                state is VLCState.Stopped or VLCState.Ended or VLCState.Error,
+                state == VLCState.Playing)
             && IsLiveStream(_current.Url))
         {
             _stallTicks = 0; _lastMediaTime = -1;

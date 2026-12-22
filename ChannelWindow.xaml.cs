@@ -47,6 +47,20 @@ public partial class ChannelWindow : Window
     // 重播，旧的退避任务到期不顶掉用户刚手动播的同一台。
     private bool _errorRetryPending;
     private int _playGeneration;
+    // v1.4.68 后台读缓存（与主窗口 v1.4.37/v1.4.67、小窗同版对齐）：旧逻辑看门狗/
+    // 退避到期在 UI 线程直读 _player.IsPlaying/State/Time，流卡住时原生读阻塞
+    // 冻住整个界面、看门狗永不返回。改 500ms 后台单飞读写缓存，UI 只读缓存；
+    // 缓存 12 秒没更新判播放器卡死重播；代号作废旧 Media 的过期读。
+    private readonly DispatcherTimer _pollTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private bool _cachedIsPlaying;
+    private VLCState _cachedState = VLCState.NothingSpecial;
+    private long _cachedTime = -1;
+    private DateTime _cachedReadAtUtc = DateTime.MinValue;
+    private int _readInFlight;
+    private int _readGeneration;
+    // v1.4.68 缓冲百分比：Time 恒 0 的流看百分比判停滞，百分比 <100 不算播稳。
+    private float _lastBufferPercent = -1;
+    private DateTime _lastBufferPercentChangedAtUtc = DateTime.MinValue;
 
     public ChannelWindow(LibVLC libvlc, int volume, int networkCache, bool useLocalProxy = true)
     {
@@ -60,7 +74,21 @@ public partial class ChannelWindow : Window
         // v1.4.16：直播流播完（EndReached）自动重播——HLS 窗口耗尽/刷新失败时 libvlc 停在这里。
         _player.EndReached += (_, _) => Dispatcher.BeginInvoke(OnChannelEndReached);
         _player.EncounteredError += (_, _) => Dispatcher.BeginInvoke(OnChannelError);
+        _player.Playing += (_, _) => Dispatcher.BeginInvoke(() =>
+        {
+            _lastBufferPercent = 100;   // v1.4.68：播起来了，缓冲百分比清到 100
+            _lastBufferPercentChangedAtUtc = DateTime.MinValue;
+        });
+        _player.Buffering += (_, args) => Dispatcher.BeginInvoke(() =>
+        {
+            if (_lastBufferPercent < 0 || Math.Abs(args.Cache - _lastBufferPercent) >= 1)
+            {
+                _lastBufferPercent = args.Cache;
+                _lastBufferPercentChangedAtUtc = DateTime.UtcNow;
+            }
+        });
         _watchTimer.Tick += (_, _) => OnWatchTick();
+        _pollTimer.Tick += (_, _) => PollPlayer(); // v1.4.68：后台读缓存
     }
 
     /// <summary>播放出错（v1.4.66）：直播流按退避延迟重播（等清单轮换掉坏分片），
@@ -85,14 +113,11 @@ public partial class ChannelWindow : Window
         _errorRetryPending = false;
         if (_closing || generation != _playGeneration) return; // 用户已手动重播/换台
         if (_channel?.Url != ch.Url) return;
-        try
-        {
-            if (_player.IsPlaying) return; // 已恢复
-            // 另一条路径已重播、正 Opening/Buffering 时别顶掉正在缓冲的 Media
-            //（缓冲中 IsPlaying 为 false，只查 IsPlaying 拦不住，主窗口 v1.4.65 同款）。
-            if (_player.State is VLCState.Opening or VLCState.Buffering) return;
-        }
-        catch { return; }
+        // v1.4.68：到期判定读缓存不碰播放器；真恢复（缓存新鲜+状态 Playing）才取消，
+        // 正 Opening/Buffering 别顶掉，缓存过期（读卡住）照常重播（与主窗口同口径）。
+        var cacheFresh = !StreamRecovery.IsPlayerReadStale(_cachedReadAtUtc, DateTime.UtcNow);
+        if (StreamRecovery.WatchdogReconnectRecovered(cacheFresh, _cachedState == VLCState.Playing)) return;
+        if (cacheFresh && _cachedState is VLCState.Opening or VLCState.Buffering) return;
         Play(ch, resetCounter: false);
     }
 
@@ -117,16 +142,25 @@ public partial class ChannelWindow : Window
         if (_closing || _channel == null || _errorRetryPending) return; // 出错退避已排队，看门狗别抢先立即重播撞坏分片
         try
         {
+            // v1.4.68 缓存读阻塞：后台读 12 秒没返回说明原生读卡住，直接判卡死
+            // 重播（主窗口 v1.4.67 同款，独立窗口此前盲区）；以下判定全读缓存。
+            if (MainWindow.IsLiveStream(_channel.Url)
+                && StreamRecovery.IsPlayerReadStale(_cachedReadAtUtc, DateTime.UtcNow))
+            {
+                _stallTicks = 0; _lastTime = -1;
+                ReplayFromWatchdog("player read stale");
+                return;
+            }
             // v1.4.67：Buffering/Opening 计时不以 IsPlaying 为前提（与主窗口对齐）——
             // 旧逻辑先走 IsPlaying 分支，Time 恒 0 且状态 Buffering 时只累计播稳
             // tick、永不判卡死。位置还在前进的 tick 不计数防误杀。
-            var state0 = _player.State;
+            var state0 = _cachedState;
             if (MainWindow.IsLiveStream(_channel.Url)
                 && (state0 == VLCState.Buffering || state0 == VLCState.Opening))
             {
                 _stopTicks = 0;
                 _playingTicks = 0; // 缓冲中不算播稳
-                var bt = _player.IsPlaying ? _player.Time : -1;
+                var bt = _cachedIsPlaying ? _cachedTime : -1;
                 if (!StreamRecovery.BufferingTickCounts(bt, _lastTime))
                 {
                     _bufferingTicks = 0;
@@ -142,11 +176,21 @@ public partial class ChannelWindow : Window
                 }
                 return;
             }
-            if (_player.IsPlaying)
+            if (_cachedIsPlaying)
             {
                 _bufferingTicks = 0;
                 _stopTicks = 0;
-                var t = _player.Time;
+                var t = _cachedTime;
+                // v1.4.68：Time 恒 0 且缓冲百分比停在 <100 满 20 秒判卡死重播
+                // （主窗口 v1.4.67 同款）；百分比 <100 时不累计播稳清零。
+                if (t <= 0 && MainWindow.IsLiveStream(_channel.Url)
+                    && StreamRecovery.IsZeroTimeBufferStalled(t, _lastBufferPercent,
+                        _lastBufferPercentChangedAtUtc, DateTime.UtcNow))
+                {
+                    _playingTicks = 0;
+                    ReplayFromWatchdog($"zero-time buffer stalled at {_lastBufferPercent:F0}%");
+                    return;
+                }
                 if (t > 0 && t == _lastTime)
                 {
                     _playingTicks = 0; // 位置冻结不算播稳
@@ -161,8 +205,9 @@ public partial class ChannelWindow : Window
                 _stallTicks = 0;
                 _lastTime = t;
                 // v1.4.65：位置前进（或 Time 恒 0 的流连续在播）约 12 秒清零重试计数，
-                // 偶发断流不累计耗光上限。
-                if (StreamRecovery.IsStablePlay(++_playingTicks) && _endReconnects > 0)
+                // 偶发断流不累计耗光上限。v1.4.68：Time 恒 0 且百分比 <100 不算播稳。
+                if ((t > 0 || StreamRecovery.CanResetStableChainZeroTime(_lastBufferPercent))
+                    && StreamRecovery.IsStablePlay(++_playingTicks) && _endReconnects > 0)
                     _endReconnects = 0;
                 return;
             }
@@ -170,7 +215,7 @@ public partial class ChannelWindow : Window
             _stallTicks = 0;
             _lastTime = -1;
             if (!MainWindow.IsLiveStream(_channel.Url)) return;
-            var state = _player.State;
+            var state = _cachedState;
             if (state == VLCState.Buffering || state == VLCState.Opening)
             {
                 _stopTicks = 0;
@@ -180,7 +225,10 @@ public partial class ChannelWindow : Window
                     ReplayFromWatchdog("buffering stuck");
                 }
             }
-            else if (state == VLCState.Stopped || state == VLCState.Ended || state == VLCState.Error)
+            // v1.4.68：状态 Playing 但 IsPlaying=false 的冻住也算停播（IsStopLikeState）。
+            else if (StreamRecovery.IsStopLikeState(_cachedIsPlaying,
+                state is VLCState.Stopped or VLCState.Ended or VLCState.Error,
+                state == VLCState.Playing))
             {
                 _bufferingTicks = 0;
                 if (++_stopTicks >= 2)
@@ -211,6 +259,28 @@ public partial class ChannelWindow : Window
         }
     }
 
+    /// <summary>后台读播放器状态写缓存（单飞，v1.4.68）：读可能在流卡住时阻塞，
+    /// 在后台线程阻塞不冻 UI；代号已变（换了 Media）则丢弃过期数值。</summary>
+    private void PollPlayer()
+    {
+        if (_closing || _channel == null) return;
+        if (Interlocked.CompareExchange(ref _readInFlight, 1, 0) != 0) return;
+        var generation = _readGeneration;
+        var player = _player;
+        _ = Task.Run(() =>
+        {
+            bool playing = false; var state = VLCState.NothingSpecial; long t = -1;
+            try { playing = player.IsPlaying; state = player.State; t = player.Time; }
+            catch { }
+            finally { Interlocked.Exchange(ref _readInFlight, 0); }
+            if (_closing || generation != _readGeneration) return; // 旧 Media 的过期读
+            _cachedTime = t;
+            _cachedIsPlaying = playing;
+            _cachedState = state;
+            _cachedReadAtUtc = DateTime.UtcNow;
+        });
+    }
+
     /// <summary>播放指定频道（串行化，避免并发调用 MediaPlayer 崩溃）</summary>
     public async void Play(ChannelItem ch, bool resetCounter = true)
     {
@@ -228,8 +298,18 @@ public partial class ChannelWindow : Window
         _playingTicks = 0;
         _stallTicks = 0;
         _lastTime = -1;
+        // v1.4.68：新 Media 起读缓存重新记——代号作废旧读，读时刻给 12 秒宽限。
+        _readGeneration++;
+        _cachedIsPlaying = false;
+        _cachedState = VLCState.Opening;
+        _cachedTime = -1;
+        _cachedReadAtUtc = DateTime.UtcNow;
+        _lastBufferPercent = -1;
+        _lastBufferPercentChangedAtUtc = DateTime.MinValue;
         _watchTimer.Stop();
         _watchTimer.Start(); // v1.4.64：看门狗随播放启动（自动重播也重启计时）
+        _pollTimer.Start();
+        PollPlayer();
         Title = ch.Name;
         TitleText.Text = ch.Name;
         try
@@ -292,6 +372,7 @@ public partial class ChannelWindow : Window
         // F6(a)：先置位再 Stop，使关闭后到达的 Play 直接返回。
         _closing = true;
         _watchTimer.Stop(); // v1.4.64：关窗停看门狗，不再对释放中的播放器动手
+        _pollTimer.Stop(); // v1.4.68：后台读缓存也停掉
         // v1.4.15 1-3：删掉 _playGate.Wait(2s)——与主窗口同款，Play 的释放续体需回 UI 线程，
         // Window_Closing 正阻塞 UI 线程等这把锁，刚换台就关窗口必冻满 2 秒；
         // _closing 守卫已能拦住关闭后的后续播放操作（Play 里已有两处 _closing 检查）。

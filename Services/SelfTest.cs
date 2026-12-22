@@ -350,6 +350,8 @@ public static class SelfTest
             lines.Add(StreamRecovery.IsZeroTimeBufferStalled(0, 40f, stableStart, stableStart.AddSeconds(20)) ? "PASS 恒0停滞-百分比冻住判卡死" : "FAIL 恒0停滞-百分比冻住判卡死");
             lines.Add(!StreamRecovery.IsZeroTimeBufferStalled(0, 100f, stableStart, stableStart.AddHours(2)) ? "PASS 恒0停滞-正常播放不误杀" : "FAIL 恒0停滞-正常播放不误杀");
             lines.Add(StreamRecovery.WatchdogReconnectRecovered(true, true) && !StreamRecovery.WatchdogReconnectRecovered(false, true) ? "PASS 判卡死重连-真恢复才取消" : "FAIL 判卡死重连-真恢复才取消");
+            lines.Add(StreamRecovery.IsStopLikeState(false, false, true) && StreamRecovery.IsStopLikeState(false, true, false) ? "PASS 停播判定-Playing态未播算停播" : "FAIL 停播判定-Playing态未播算停播");
+            lines.Add(!StreamRecovery.IsStopLikeState(true, false, true) && !StreamRecovery.IsStopLikeState(false, false, false) ? "PASS 停播判定-真在播缓冲中不误判" : "FAIL 停播判定-真在播缓冲中不误判");
             lines.Add(HlsSegmentProbe.TryGetFirstSegmentUrl("#EXTM3U\n#EXTINF:5,\nhttps://x/y.ts\n", "https://h/p.m3u8", out var segA) && segA == "https://x/y.ts"
                 ? "PASS 分片探针-取首个分片" : "FAIL 分片探针-取首个分片");
             lines.Add(HlsSegmentProbe.TryGetFirstSegmentUrl("#EXTM3U\n#EXTINF:5,\nseg-1.ts\n", "https://h/dir/p.m3u8", out var segB) && segB == "https://h/dir/seg-1.ts"

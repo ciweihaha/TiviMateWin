@@ -130,4 +130,12 @@ public static class StreamRecovery
     /// 后台读缓存新鲜（读没卡住）且状态已回到 Playing。</summary>
     public static bool WatchdogReconnectRecovered(bool cacheFresh, bool statePlaying)
         => cacheFresh && statePlaying;
+
+    // v1.4.68 停播判定盲区（三窗共有）：状态停在 Playing、IsPlaying 却为 false
+    // （画面冻住、非用户暂停——暂停已由各窗 _isPaused 守卫排除）时，旧逻辑
+    // 既不进停播分支（只认 Stopped/Ended/Error）也不进位置停滞分支
+    // （要求 IsPlaying），冻住永不恢复。持续 2 tick（约 8 秒）按停播重连，
+    // 瞬时状态抖动不会误杀。
+    public static bool IsStopLikeState(bool isPlaying, bool stoppedEndedError, bool statePlaying)
+        => !isPlaying && (stoppedEndedError || statePlaying);
 }

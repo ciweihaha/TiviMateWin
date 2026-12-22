@@ -442,4 +442,19 @@ public class StreamRecoveryTests
         Assert.False(StreamRecovery.WatchdogReconnectRecovered(cacheFresh: false, statePlaying: true));
         Assert.False(StreamRecovery.WatchdogReconnectRecovered(cacheFresh: false, statePlaying: false));
     }
+
+    [Fact]
+    public void IsStopLikeState_PlayingStateButNotPlaying_IsStopLike()
+    {
+        // v1.4.68：状态 Playing、IsPlaying=false 的冻住此前三窗都是盲区
+        Assert.True(StreamRecovery.IsStopLikeState(isPlaying: false, stoppedEndedError: false, statePlaying: true));
+        Assert.True(StreamRecovery.IsStopLikeState(isPlaying: false, stoppedEndedError: true, statePlaying: false));
+    }
+
+    [Fact]
+    public void IsStopLikeState_ActuallyPlayingOrBuffering_NotStopLike()
+    {
+        Assert.False(StreamRecovery.IsStopLikeState(isPlaying: true, stoppedEndedError: false, statePlaying: true));
+        Assert.False(StreamRecovery.IsStopLikeState(isPlaying: false, stoppedEndedError: false, statePlaying: false)); // Buffering/Opening 走缓冲超时
+    }
 }

@@ -40,6 +40,22 @@ public partial class PipWindow : Window
     private DateTime _pipLastReplayAt = DateTime.MinValue;
     private bool _pipErrorRetryPending; // 出错退避重播已排队：看门狗别抢先立即重播撞坏分片
     private int _pipPlayGeneration; // v1.4.66：手动播放代号——旧退避任务到期不顶掉用户刚手动播的同一台
+    // v1.4.68 后台读缓存（与主窗口 v1.4.37/v1.4.67 对齐）：旧逻辑看门狗/开播检查/
+    // 退避到期都在 UI 线程直读 _player.IsPlaying/State/Time——主窗口转储已证实流
+    // 卡住时这些原生读会阻塞，UI 冻住、看门狗自己永不返回，小窗冻住无法自愈。
+    // 改 500ms 后台单飞读写缓存，UI 只读缓存；缓存 12 秒没更新判播放器卡死重播；
+    // 代号区分新旧 Media，旧读阻塞后返回的过期数值直接丢弃不污染缓存。
+    private readonly DispatcherTimer _pipPollTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private bool _cachedIsPlaying;
+    private VLCState _cachedState = VLCState.NothingSpecial;
+    private long _cachedTime = -1;
+    private DateTime _cachedReadAtUtc = DateTime.MinValue;
+    private int _readInFlight;
+    private int _readGeneration;
+    // v1.4.68 缓冲百分比（主窗口 v1.4.67 同款）：Time 恒 0 的流看百分比判停滞，
+    // 百分比停在 <100 时不算播稳、不清重试计数（旧逻辑小窗无此判定）。
+    private float _lastBufferPercent = -1;
+    private DateTime _lastBufferPercentChangedAtUtc = DateTime.MinValue;
     // 关闭中标志（与 ChannelWindow 的 F6(a) 同款）：Window_Closing 置位后 Play 不再启动新播放，
     // 避免主窗口异步续体在小窗关闭后继续对已释放的播放器 Play。
     private volatile bool _closing;
@@ -59,12 +75,26 @@ public partial class PipWindow : Window
         _pipFsCheckTimer.Tick += (_, _) => OnPipFsCheckTick();
         _pipOpenCheckTimer.Tick += (_, _) => OnPipOpenCheckTick();
         _pipStallTimer.Tick += (_, _) => OnPipStallTick();
+        _pipPollTimer.Tick += (_, _) => PollPlayer(); // v1.4.68：后台读缓存
         // v1.4.15 2-6：播出失败有提示、可重播，不再静默黑屏；出画面后提示自动消失。
         _player.EncounteredError += (_, _) => Dispatcher.BeginInvoke(OnPipError);
         // v1.4.16：直播流播完（EndReached）自动重播——HLS 窗口耗尽/刷新失败时 libvlc 停在这里；
         // 点播文件播完是正常的，不重播。
         _player.EndReached += (_, _) => Dispatcher.BeginInvoke(OnPipEndReached);
-        _player.Playing += (_, _) => Dispatcher.BeginInvoke(HidePipStatus);
+        _player.Playing += (_, _) => Dispatcher.BeginInvoke(() =>
+        {
+            HidePipStatus();
+            _lastBufferPercent = 100;   // v1.4.68：播起来了，缓冲百分比清到 100
+            _lastBufferPercentChangedAtUtc = DateTime.MinValue;
+        });
+        _player.Buffering += (_, args) => Dispatcher.BeginInvoke(() =>
+        {
+            if (_lastBufferPercent < 0 || Math.Abs(args.Cache - _lastBufferPercent) >= 1)
+            {
+                _lastBufferPercent = args.Cache;
+                _lastBufferPercentChangedAtUtc = DateTime.UtcNow;
+            }
+        });
         // 标题栏拖动走 Win32 层：Loaded 后挂 WndProc，WM_NCHITTEST 对标题栏区返回 HTCAPTION，
         // 系统接管拖动，不走 WPF 鼠标事件（标题栏点按偶尔到不了 WPF 处理器时仍能拖动）。
         Loaded += (_, _) =>
@@ -173,7 +203,7 @@ public partial class PipWindow : Window
         try
         {
             // v1.4.15 迭代 1：缓冲中 IsPlaying 为 false，慢启动流会被误判未出画面而多播一次。
-            if (!_isPaused && !_stopped && !_player.IsPlaying && _player.State != VLCState.Buffering && _currentChannel != null)
+            if (!_isPaused && !_stopped && !_cachedIsPlaying && _cachedState != VLCState.Buffering && _currentChannel != null)
             {
                 VideoView.MediaPlayer = null;
                 VideoView.MediaPlayer = _player;
@@ -233,6 +263,17 @@ public partial class PipWindow : Window
     /// <summary>真正启动一次播放（建 Media 并 Play）；开播检查的兜底重播也走这里，但不重设检查定时器。</summary>
     private void StartPlayback(ChannelItem ch)
     {
+        // v1.4.68：新 Media 起读缓存重新记——代号作废旧读，读时刻给 12 秒宽限
+        // （首读若阻塞超 12 秒，看门狗按读卡死判重播，与主窗口同口径）。
+        _readGeneration++;
+        _cachedIsPlaying = false;
+        _cachedState = VLCState.Opening;
+        _cachedTime = -1;
+        _cachedReadAtUtc = DateTime.UtcNow;
+        _lastBufferPercent = -1;
+        _lastBufferPercentChangedAtUtc = DateTime.MinValue;
+        _pipPollTimer.Start();
+        PollPlayer();
         try
         {
             var media = ch.Url.Contains("://")
@@ -268,7 +309,7 @@ public partial class PipWindow : Window
         try
         {
             // v1.4.15 迭代 1：缓冲中 IsPlaying 为 false，慢启动流会被误判未出画面而多播一次。
-            if (!_isPaused && !_stopped && !_player.IsPlaying && _player.State != VLCState.Buffering && _currentChannel != null)
+            if (!_isPaused && !_stopped && !_cachedIsPlaying && _cachedState != VLCState.Buffering && _currentChannel != null)
             {
                 VideoView.MediaPlayer = null;
                 VideoView.MediaPlayer = _player;
@@ -277,6 +318,42 @@ public partial class PipWindow : Window
             }
         }
         catch { }
+    }
+
+    /// <summary>后台读播放器状态写缓存（单飞，v1.4.68）：读可能在流卡住时阻塞，
+    /// 在后台线程阻塞不冻 UI；代号已变（换了 Media）则丢弃过期数值。</summary>
+    private void PollPlayer()
+    {
+        if (_closing || _currentChannel == null) return;
+        if (Interlocked.CompareExchange(ref _readInFlight, 1, 0) != 0) return;
+        var generation = _readGeneration;
+        var player = _player;
+        _ = Task.Run(() =>
+        {
+            bool playing = false; var state = VLCState.NothingSpecial; long t = -1;
+            try { playing = player.IsPlaying; state = player.State; t = player.Time; }
+            catch { }
+            finally { Interlocked.Exchange(ref _readInFlight, 0); }
+            if (_closing || generation != _readGeneration) return; // 旧 Media 的过期读
+            _cachedTime = t;
+            _cachedIsPlaying = playing;
+            _cachedState = state;
+            _cachedReadAtUtc = DateTime.UtcNow;
+        });
+    }
+
+    /// <summary>看门狗判死重播（v1.4.68 抽共用）：上限内重播，触顶降频期提示等慢重试。</summary>
+    private void ReplayFromWatchdog(string reason)
+    {
+        if (_currentChannel == null) return;
+        if (StreamRecovery.WatchdogRetryDue(_pipStallRetries, 2, _pipLastReplayAt, DateTime.Now))
+        {
+            _pipStallRetries++;
+            _pipLastReplayAt = DateTime.Now;
+            AppLog.Info($"pip {reason}, replay #{_pipStallRetries}: [{_currentChannel.Name}]");
+            StartPlayback(_currentChannel);
+        }
+        else ShowPipStatus("直播中断，点击重播"); // 降频期提示，60 秒到点看门狗慢重试
     }
 
     /// <summary>播放失败（v1.4.65 改）：直播流先按退避自动重播（与主窗口错误路径同款，
@@ -310,14 +387,12 @@ public partial class PipWindow : Window
         if (_closing || _isPaused || _stopped) return;
         if (generation != _pipPlayGeneration) return; // 用户已手动重播/换台，不顶掉
         if (_currentChannel?.Url != ch.Url) return; // 用户已换台
-        try
-        {
-            if (_player.IsPlaying) return; // 已恢复
-            // v1.4.66：正 Opening/Buffering（另一条路径已重播）时别顶掉正在缓冲的
-            // Media——缓冲中 IsPlaying 为 false，只查 IsPlaying 拦不住（主窗口同款）。
-            if (_player.State is VLCState.Opening or VLCState.Buffering) return;
-        }
-        catch { return; }
+        // v1.4.68：到期判定读缓存不碰播放器（UI 线程原生读可能阻塞冻界面）；
+        // 真恢复口径与主窗口一致：缓存新鲜且状态回到 Playing 才取消；
+        // 正 Opening/Buffering（另一条路径已重播）别顶掉；缓存过期（读卡住）照常重播。
+        var cacheFresh = !StreamRecovery.IsPlayerReadStale(_cachedReadAtUtc, DateTime.UtcNow);
+        if (StreamRecovery.WatchdogReconnectRecovered(cacheFresh, _cachedState == VLCState.Playing)) return;
+        if (cacheFresh && _cachedState is VLCState.Opening or VLCState.Buffering) return;
         StartPlayback(ch);
     }
 
@@ -379,20 +454,24 @@ public partial class PipWindow : Window
         try
         {
             if (_pipErrorRetryPending) return; // 出错退避重播已排队，别抢先立即重播
+            // v1.4.68 缓存读阻塞：后台读 12 秒没返回说明原生读卡住（流卡死），
+            // 缓存状态全是旧的，直接判卡死重播（主窗口 v1.4.67 同款，小窗此前盲区）。
+            if (MainWindow.IsLiveStream(_currentChannel.Url)
+                && StreamRecovery.IsPlayerReadStale(_cachedReadAtUtc, DateTime.UtcNow))
+            {
+                ReplayFromWatchdog("player read stale");
+                _pipStallTicks = 0; _pipLastTime = -1;
+                return;
+            }
             // v1.4.16 意外停播：停在 Stopped/Ended/Error 态（非缓冲中）且是直播流 → 重播
             // （计入 2 次上限），否则播完/停住是死角，只能手动点重播。
             // Opening/Buffering 态不算停，不动手，避开启动瞬间。
-            if (!_player.IsPlaying && (_player.State == VLCState.Stopped || _player.State == VLCState.Ended || _player.State == VLCState.Error)
+            if (StreamRecovery.IsStopLikeState(_cachedIsPlaying,
+                    _cachedState is VLCState.Stopped or VLCState.Ended or VLCState.Error,
+                    _cachedState == VLCState.Playing)
                 && MainWindow.IsLiveStream(_currentChannel.Url))
             {
-                if (StreamRecovery.WatchdogRetryDue(_pipStallRetries, 2, _pipLastReplayAt, DateTime.Now))
-                {
-                    _pipStallRetries++;
-                    _pipLastReplayAt = DateTime.Now;
-                    AppLog.Info($"pip unexpected stop, replay #{_pipStallRetries}: [{_currentChannel.Name}]");
-                    StartPlayback(_currentChannel);
-                }
-                else ShowPipStatus("直播中断，点击重播"); // 降频期提示，60 秒到点看门狗慢重试
+                ReplayFromWatchdog("unexpected stop");
                 _pipStallTicks = 0; _pipLastTime = -1;
                 return;
             }
@@ -400,11 +479,11 @@ public partial class PipWindow : Window
             // 旧逻辑对这两个状态不监控，小窗无限缓冲只能手动点重播。
             // v1.4.67：与主窗口对齐，不再以 !IsPlaying 为前提（重缓冲时 IsPlaying
             // 可能为 true，旧前提永不触发）；位置还在前进的 tick 不计数防误杀。
-            if ((_player.State == VLCState.Buffering || _player.State == VLCState.Opening)
+            if ((_cachedState == VLCState.Buffering || _cachedState == VLCState.Opening)
                 && MainWindow.IsLiveStream(_currentChannel.Url))
             {
                 _pipPlayingTicks = 0; // 缓冲中不算播稳（v1.4.67）
-                var bt = _player.IsPlaying ? _player.Time : -1;
+                var bt = _cachedIsPlaying ? _cachedTime : -1;
                 if (!StreamRecovery.BufferingTickCounts(bt, _pipLastTime))
                 {
                     _pipBufferingTicks = 0;
@@ -415,28 +494,32 @@ public partial class PipWindow : Window
                 if (StreamRecovery.IsBufferingStuck(++_pipBufferingTicks))
                 {
                     _pipBufferingTicks = 0;
-                    if (StreamRecovery.WatchdogRetryDue(_pipStallRetries, 2, _pipLastReplayAt, DateTime.Now))
-                    {
-                        _pipStallRetries++;
-                        _pipLastReplayAt = DateTime.Now;
-                        AppLog.Info($"pip buffering stuck, replay #{_pipStallRetries}: [{_currentChannel.Name}]");
-                        StartPlayback(_currentChannel);
-                    }
-                    else ShowPipStatus("直播中断，点击重播"); // 降频期提示，60 秒到点慢重试
+                    ReplayFromWatchdog("buffering stuck");
                 }
                 _pipStallTicks = 0; // _pipLastTime 保留 bt，下一 tick 比位置是否前进（v1.4.67）
                 return;
             }
             _pipBufferingTicks = 0;
-            if (!_player.IsPlaying) { _pipStallTicks = 0; _pipLastTime = -1; _pipPlayingTicks = 0; return; }
-            var t = _player.Time;
+            if (!_cachedIsPlaying) { _pipStallTicks = 0; _pipLastTime = -1; _pipPlayingTicks = 0; return; }
+            var t = _cachedTime;
             if (t <= 0)
             {
                 // Time 恒 0 的流没法靠位置前进判播稳：连续在播约 12 秒清零重试计数
                 // （旧逻辑这类流计数永不清零，累计耗光上限）。位置冻结的流 t>0 不走这里，
                 // 不会把停滞失败链误清零。
+                // v1.4.68：百分比停在 <100 且 20 秒没变化判卡死重播（主窗口 v1.4.67
+                // 同款，小窗此前盲区）；百分比 <100 时不算播稳、不清计数。
                 _pipStallTicks = 0; _pipLastTime = -1;
-                if (StreamRecovery.IsStablePlay(++_pipPlayingTicks) && _pipStallRetries > 0)
+                if (MainWindow.IsLiveStream(_currentChannel.Url)
+                    && StreamRecovery.IsZeroTimeBufferStalled(t, _lastBufferPercent,
+                        _lastBufferPercentChangedAtUtc, DateTime.UtcNow))
+                {
+                    _pipPlayingTicks = 0;
+                    ReplayFromWatchdog($"zero-time buffer stalled at {_lastBufferPercent:F0}%");
+                    return;
+                }
+                if (StreamRecovery.CanResetStableChainZeroTime(_lastBufferPercent)
+                    && StreamRecovery.IsStablePlay(++_pipPlayingTicks) && _pipStallRetries > 0)
                     _pipStallRetries = 0;
                 return;
             }
@@ -446,14 +529,7 @@ public partial class PipWindow : Window
                 if (++_pipStallTicks >= 2)
                 {
                     _pipStallTicks = 0;
-                    if (StreamRecovery.WatchdogRetryDue(_pipStallRetries, 2, _pipLastReplayAt, DateTime.Now))
-                    {
-                        _pipStallRetries++;
-                        _pipLastReplayAt = DateTime.Now;
-                        AppLog.Info($"pip stall detected, replay #{_pipStallRetries}: [{_currentChannel.Name}]");
-                        StartPlayback(_currentChannel);
-                    }
-                    else ShowPipStatus("直播停滞，点击重播"); // 降频期提示，60 秒到点慢重试
+                    ReplayFromWatchdog("stall detected");
                 }
             }
             else
@@ -555,6 +631,7 @@ public partial class PipWindow : Window
         try { _pipOpenCheckTimer.Stop(); } catch { }
         try { _pipFsCheckTimer.Stop(); } catch { }
         try { _pipStallTimer.Stop(); } catch { } // v1.4.15 2-6：停滞看门狗也停掉
+        try { _pipPollTimer.Stop(); } catch { } // v1.4.68：后台读缓存也停掉
         // 不再先在 UI 线程断开视频面：断面（set Hwnd=0）与后台 Stop 并发触同一个
         // native 播放器，11-12 两次关小窗崩在 Stop 即这一竞态。改成后台 Stop 完成
         // 后再回 UI 线程断面（见 StartTeardown）；窗口正在关闭，断面晚一点不影响显示。
