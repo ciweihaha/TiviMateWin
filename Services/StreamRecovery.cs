@@ -106,6 +106,15 @@ public static class StreamRecovery
         => readAtUtc != DateTime.MinValue
            && (nowUtc - readAtUtc).TotalSeconds >= PlayerReadStaleSeconds;
 
+    // v1.4.69 后台读弃读：单飞守卫此前只在读返回时释放——原生读真卡死
+    // （阻塞不返回）时守卫永不释放，后续轮询全部被挡，缓存永远过期，
+    // 看门狗判卡死重播后新播放明明播起来了，缓存仍是旧的，12 秒后又被
+    // 判卡死杀掉，如此循环烧光重连上限。读满 12 秒没返回就弃掉它、允许
+    // 起新读；被弃的旧读迟到返回时靠代号丢弃，不写缓存、不清新读的守卫。
+    public static bool ShouldAbandonPlayerRead(DateTime readStartedUtc, DateTime nowUtc)
+        => readStartedUtc != DateTime.MinValue
+           && (nowUtc - readStartedUtc).TotalSeconds >= PlayerReadStaleSeconds;
+
     // Time 恒 0 的流没法靠位置判停滞，改看缓冲百分比：百分比停在 <100 且
     // 20 秒没变化（与 Buffering 超时同一口径）判卡死；正常播放的 Time 恒 0
     // 流百分比到 100（Playing 事件清到 100），不会误杀；百分比还在变化
@@ -136,6 +145,10 @@ public static class StreamRecovery
     // 既不进停播分支（只认 Stopped/Ended/Error）也不进位置停滞分支
     // （要求 IsPlaying），冻住永不恢复。持续 2 tick（约 8 秒）按停播重连，
     // 瞬时状态抖动不会误杀。
-    public static bool IsStopLikeState(bool isPlaying, bool stoppedEndedError, bool statePlaying)
-        => !isPlaying && (stoppedEndedError || statePlaying);
+    // v1.4.69：NothingSpecial 同理——流死后状态落回 NothingSpecial 且未播时
+    // 三窗同样没有任何分支接得住；开播瞬间可能短暂出现，靠各窗 2 tick
+    // 防抖（小窗本版补齐）避开误杀。
+    public static bool IsStopLikeState(bool isPlaying, bool stoppedEndedError,
+        bool statePlaying, bool nothingSpecial = false)
+        => !isPlaying && (stoppedEndedError || statePlaying || nothingSpecial);
 }

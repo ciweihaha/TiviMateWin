@@ -1,4 +1,4 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
@@ -318,6 +318,13 @@ public partial class MainWindow : Window
     // UpdateProgress → LibVLCMediaPlayerGetTime）。500ms 进度定时器只在后台线程读播放器，
     // 把数值写进缓存再贴回 UI；看门狗/重挂检查只读缓存，UI 线程永不碰播放器。
     private int _progressReadInFlight;           // 后台读进度单飞守卫（0 空闲 / 1 进行中）
+    // v1.4.69：弃读代号——读满 12 秒没返回就弃掉起新读（见 StreamRecovery.
+    // ShouldAbandonPlayerRead）；_progressReadGeneration 是缓存有效代号（新播放
+    // 递增作废旧读），_progressReadOwner 是当前守卫持有者代号，旧读迟到返回
+    // 只清自己持有的守卫、不写缓存。
+    private int _progressReadGeneration;
+    private int _progressReadOwner;
+    private DateTime _progressReadStartedUtc = DateTime.MinValue;
     private long _cachedPlayerTime = -1;         // 后台读到的最新 Time（毫秒）
     private long _cachedPlayerLength = -1;       // 后台读到的最新 Length（毫秒）
     private bool _cachedIsPlaying;               // 后台读到的最新 IsPlaying
@@ -1300,6 +1307,16 @@ public partial class MainWindow : Window
         _lastMediaTime = -1;                  // 停滞看门狗重新计位
         _stallTicks = 0;
         _bufferingTicks = 0;
+        // v1.4.69：新播放重置后台读缓存并给 12 秒宽限（小窗/独立窗口已有、
+        // 主窗口此前漏了）——旧逻辑重播后缓存仍是上一路流的过期状态，看门狗
+        // 下一 tick 就按读卡死再排一次重连，烧重连计数、顶掉刚起的新播放。
+        // 代号递增作废在途旧读；守卫不清，弃读逻辑到点自会起新读。
+        _progressReadGeneration++;
+        _cachedIsPlaying = false;
+        _cachedPlayerState = VLCState.Opening;
+        _cachedPlayerTime = -1;
+        _cachedPlayerLength = -1;
+        _cachedPlayerReadAt = DateTime.UtcNow;
         _lastBufferPercent = -1;              // v1.4.67：新播放缓冲百分比重新记
         _lastBufferPercentChangedAtUtc = DateTime.MinValue;
 
@@ -1595,7 +1612,14 @@ public partial class MainWindow : Window
     private void PollPlayerProgress()
     {
         if (_closing || _player is null || _seekDragging) return;
-        if (Interlocked.CompareExchange(ref _progressReadInFlight, 1, 0) != 0) return; // 上一次读还没回来
+        // v1.4.69：上一次读满 12 秒没回来就弃掉它起新读——旧逻辑单飞守卫
+        // 永不释放，缓存永远过期，看门狗反复杀已恢复的播放。
+        if (_progressReadInFlight != 0
+            && !StreamRecovery.ShouldAbandonPlayerRead(_progressReadStartedUtc, DateTime.UtcNow)) return;
+        var generation = ++_progressReadGeneration;
+        _progressReadOwner = generation;
+        _progressReadStartedUtc = DateTime.UtcNow;
+        Interlocked.Exchange(ref _progressReadInFlight, 1);
         var player = _player;
         var current = _current;
         _ = Task.Run(() =>
@@ -1617,7 +1641,9 @@ public partial class MainWindow : Window
                 }
             }
             catch (Exception ex) { AppLog.Error($"poll player progress failed: {ex.Message}"); }
-            finally { Interlocked.Exchange(ref _progressReadInFlight, 0); }
+            // v1.4.69：只清自己持有的守卫；被弃/被新播放作废的旧读不写缓存。
+            if (_progressReadOwner == generation) Interlocked.Exchange(ref _progressReadInFlight, 0);
+            if (generation != _progressReadGeneration) return;
             _cachedPlayerTime = t;
             _cachedPlayerLength = len;
             _cachedIsPlaying = playing;
@@ -3847,7 +3873,8 @@ public partial class MainWindow : Window
         if (_current != null && !_isPaused && !_pipEffectActive
             && StreamRecovery.IsStopLikeState(isPlaying,
                 state is VLCState.Stopped or VLCState.Ended or VLCState.Error,
-                state == VLCState.Playing)
+                state == VLCState.Playing,
+                state == VLCState.NothingSpecial)
             && IsLiveStream(_current.Url))
         {
             _stallTicks = 0; _lastMediaTime = -1;

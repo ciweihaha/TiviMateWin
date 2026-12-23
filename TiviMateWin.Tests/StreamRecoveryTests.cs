@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using TiviMateWin.Services;
 using Xunit;
 
@@ -456,5 +456,25 @@ public class StreamRecoveryTests
     {
         Assert.False(StreamRecovery.IsStopLikeState(isPlaying: true, stoppedEndedError: false, statePlaying: true));
         Assert.False(StreamRecovery.IsStopLikeState(isPlaying: false, stoppedEndedError: false, statePlaying: false)); // Buffering/Opening 走缓冲超时
+    }
+
+    // v1.4.69：后台读卡死弃读——单飞守卫永不释放会让缓存永远过期，
+    // 看门狗反复杀已恢复的播放；读满 12 秒弃掉起新读。
+    [Fact]
+    public void ShouldAbandonPlayerRead_TwelveSeconds_Abandon()
+    {
+        var now = new DateTime(2026, 12, 24, 2, 10, 0, DateTimeKind.Utc);
+        Assert.False(StreamRecovery.ShouldAbandonPlayerRead(now.AddSeconds(-11.9), now));
+        Assert.True(StreamRecovery.ShouldAbandonPlayerRead(now.AddSeconds(-12), now));
+        Assert.True(StreamRecovery.ShouldAbandonPlayerRead(now.AddMinutes(-5), now));
+        Assert.False(StreamRecovery.ShouldAbandonPlayerRead(DateTime.MinValue, now));
+    }
+
+    [Fact]
+    public void IsStopLikeState_NothingSpecialNotPlaying_IsStopLike()
+    {
+        // v1.4.69：流死后状态落回 NothingSpecial 且未播，此前三窗无分支接得住
+        Assert.True(StreamRecovery.IsStopLikeState(isPlaying: false, stoppedEndedError: false, statePlaying: false, nothingSpecial: true));
+        Assert.False(StreamRecovery.IsStopLikeState(isPlaying: true, stoppedEndedError: false, statePlaying: false, nothingSpecial: true));
     }
 }

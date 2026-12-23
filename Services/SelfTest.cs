@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -352,6 +352,8 @@ public static class SelfTest
             lines.Add(StreamRecovery.WatchdogReconnectRecovered(true, true) && !StreamRecovery.WatchdogReconnectRecovered(false, true) ? "PASS 判卡死重连-真恢复才取消" : "FAIL 判卡死重连-真恢复才取消");
             lines.Add(StreamRecovery.IsStopLikeState(false, false, true) && StreamRecovery.IsStopLikeState(false, true, false) ? "PASS 停播判定-Playing态未播算停播" : "FAIL 停播判定-Playing态未播算停播");
             lines.Add(!StreamRecovery.IsStopLikeState(true, false, true) && !StreamRecovery.IsStopLikeState(false, false, false) ? "PASS 停播判定-真在播缓冲中不误判" : "FAIL 停播判定-真在播缓冲中不误判");
+            lines.Add(StreamRecovery.ShouldAbandonPlayerRead(stableStart, stableStart.AddSeconds(12)) && !StreamRecovery.ShouldAbandonPlayerRead(stableStart, stableStart.AddSeconds(5)) && !StreamRecovery.ShouldAbandonPlayerRead(DateTime.MinValue, stableStart) ? "PASS 后台读弃读-满12秒弃读起新读" : "FAIL 后台读弃读-满12秒弃读起新读");
+            lines.Add(StreamRecovery.IsStopLikeState(false, false, false, true) && !StreamRecovery.IsStopLikeState(true, false, false, true) ? "PASS 停播判定-NothingSpecial未播算停播" : "FAIL 停播判定-NothingSpecial未播算停播");
             lines.Add(HlsSegmentProbe.TryGetFirstSegmentUrl("#EXTM3U\n#EXTINF:5,\nhttps://x/y.ts\n", "https://h/p.m3u8", out var segA) && segA == "https://x/y.ts"
                 ? "PASS 分片探针-取首个分片" : "FAIL 分片探针-取首个分片");
             lines.Add(HlsSegmentProbe.TryGetFirstSegmentUrl("#EXTM3U\n#EXTINF:5,\nseg-1.ts\n", "https://h/dir/p.m3u8", out var segB) && segB == "https://h/dir/seg-1.ts"

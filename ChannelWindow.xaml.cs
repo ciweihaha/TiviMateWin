@@ -58,6 +58,10 @@ public partial class ChannelWindow : Window
     private DateTime _cachedReadAtUtc = DateTime.MinValue;
     private int _readInFlight;
     private int _readGeneration;
+    // v1.4.69：弃读——读满 12 秒没返回就弃掉起新读（主窗口同款）；owner 是
+    // 当前守卫持有者代号，被弃旧读迟到返回只清自己持有的守卫、不写缓存。
+    private int _readOwner;
+    private DateTime _readStartedUtc = DateTime.MinValue;
     // v1.4.68 缓冲百分比：Time 恒 0 的流看百分比判停滞，百分比 <100 不算播稳。
     private float _lastBufferPercent = -1;
     private DateTime _lastBufferPercentChangedAtUtc = DateTime.MinValue;
@@ -228,7 +232,8 @@ public partial class ChannelWindow : Window
             // v1.4.68：状态 Playing 但 IsPlaying=false 的冻住也算停播（IsStopLikeState）。
             else if (StreamRecovery.IsStopLikeState(_cachedIsPlaying,
                 state is VLCState.Stopped or VLCState.Ended or VLCState.Error,
-                state == VLCState.Playing))
+                state == VLCState.Playing,
+                state == VLCState.NothingSpecial))
             {
                 _bufferingTicks = 0;
                 if (++_stopTicks >= 2)
@@ -264,15 +269,19 @@ public partial class ChannelWindow : Window
     private void PollPlayer()
     {
         if (_closing || _channel == null) return;
-        if (Interlocked.CompareExchange(ref _readInFlight, 1, 0) != 0) return;
-        var generation = _readGeneration;
+        if (_readInFlight != 0
+            && !StreamRecovery.ShouldAbandonPlayerRead(_readStartedUtc, DateTime.UtcNow)) return;
+        var generation = ++_readGeneration;
+        _readOwner = generation;
+        _readStartedUtc = DateTime.UtcNow;
+        Interlocked.Exchange(ref _readInFlight, 1);
         var player = _player;
         _ = Task.Run(() =>
         {
             bool playing = false; var state = VLCState.NothingSpecial; long t = -1;
             try { playing = player.IsPlaying; state = player.State; t = player.Time; }
             catch { }
-            finally { Interlocked.Exchange(ref _readInFlight, 0); }
+            finally { if (_readOwner == generation) Interlocked.Exchange(ref _readInFlight, 0); }
             if (_closing || generation != _readGeneration) return; // 旧 Media 的过期读
             _cachedTime = t;
             _cachedIsPlaying = playing;
