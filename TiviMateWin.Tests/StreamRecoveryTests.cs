@@ -477,4 +477,22 @@ public class StreamRecoveryTests
         Assert.True(StreamRecovery.IsStopLikeState(isPlaying: false, stoppedEndedError: false, statePlaying: false, nothingSpecial: true));
         Assert.False(StreamRecovery.IsStopLikeState(isPlaying: true, stoppedEndedError: false, statePlaying: false, nothingSpecial: true));
     }
+
+    [Fact]
+    public void IsStopLikeState_PausedNotPlaying_IsStopLike()
+    {
+        // v1.4.70：Paused 是最后一个没覆盖的 VLCState；有意暂停已被各窗
+        // _isPaused 排除，走到看门狗的 Paused 是非用户暂停的冻住。
+        Assert.True(StreamRecovery.IsStopLikeState(isPlaying: false, stoppedEndedError: false, statePlaying: false, paused: true));
+        Assert.False(StreamRecovery.IsStopLikeState(isPlaying: true, stoppedEndedError: false, statePlaying: false, paused: true));
+        Assert.False(StreamRecovery.IsStopLikeState(isPlaying: false, stoppedEndedError: false, statePlaying: false));
+    }
+
+    [Fact]
+    public void ShouldClearRetryPending_OnlyOwnGeneration()
+    {
+        // v1.4.70：旧退避任务到期不能清掉手动播放后新排队的标志
+        Assert.True(StreamRecovery.ShouldClearRetryPending(3, 3));
+        Assert.False(StreamRecovery.ShouldClearRetryPending(3, 4));
+    }
 }

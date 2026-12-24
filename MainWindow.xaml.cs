@@ -3619,7 +3619,13 @@ public partial class MainWindow : Window
         }
         else
         {
-            if (_player is { IsPlaying: true }) return;   // 已恢复播放
+            // v1.4.70：已恢复判定读后台缓存不碰原生播放器（流卡住时 UI 线程
+            // 查 IsPlaying 会阻塞冻界面，v1.4.37 转储同款；小窗/独立窗口
+            // v1.4.68 已改，主窗口这三处漏了）。真恢复口径：缓存新鲜+Playing。
+            if (StreamRecovery.WatchdogReconnectRecovered(
+                    _cachedPlayerReadAt != DateTime.MinValue
+                        && !StreamRecovery.IsPlayerReadStale(_cachedPlayerReadAt, DateTime.UtcNow),
+                    _cachedPlayerState == VLCState.Playing)) return;
             // v1.4.65：另一条路径（错误退避）已先重播、正 Opening/Buffering 时别再顶掉它
             // （缓冲中 IsPlaying 为 false，只查 IsPlaying 拦不住）。读后台缓存不碰原生播放器。
             if (_cachedPlayerState is VLCState.Opening or VLCState.Buffering) return;
@@ -3740,7 +3746,13 @@ public partial class MainWindow : Window
         await Task.Delay(1200);                     // 留缓冲，避免瞬间跳走
         if (_closing) return;                      // 窗口已关闭：不再操作 UI
         if (_current?.Url != failed.Url) return;    // 用户已手动换台
-        if (_player is { IsPlaying: true }) return; // 事件竞态：实际已恢复播放
+        // v1.4.70：事件竞态已恢复判定读缓存（UI 线程不碰原生播放器，见上）。
+        if (StreamRecovery.WatchdogReconnectRecovered(
+                _cachedPlayerReadAt != DateTime.MinValue
+                    && !StreamRecovery.IsPlayerReadStale(_cachedPlayerReadAt, DateTime.UtcNow),
+                _cachedPlayerState == VLCState.Playing)) return;
+        // 另一条路径已重播、正 Opening/Buffering 时也不跳台，别顶掉正在缓冲的恢复。
+        if (_cachedPlayerState is VLCState.Opening or VLCState.Buffering) return;
         // 网盘文件不在列表里：失败后跳到列表下一台是错的（用户看的不是列表频道），
         // 只留失败文案等用户手动处理，不自动跳台。
         if (!_all.Any(c => c.Url == failed.Url))
@@ -3762,7 +3774,11 @@ public partial class MainWindow : Window
         if (_errorRetryUrl == ch.Url) { _errorRetryPending = false; _errorRetryUrl = null; }
         if (_closing || _isPaused || _pipEffectActive) return;
         if (_current?.Url != ch.Url) return;
-        if (_player is { IsPlaying: true }) return;
+        // v1.4.70：已恢复判定读缓存（UI 线程不碰原生播放器，见 ReconnectAfterDelayAsync）。
+        if (StreamRecovery.WatchdogReconnectRecovered(
+                _cachedPlayerReadAt != DateTime.MinValue
+                    && !StreamRecovery.IsPlayerReadStale(_cachedPlayerReadAt, DateTime.UtcNow),
+                _cachedPlayerState == VLCState.Playing)) return;
         // v1.4.65：等待期间另一条路径已重播、正 Opening/Buffering 就取消本次，
         // 别顶掉正在缓冲的 Media（缓冲中 IsPlaying 为 false）。
         if (_cachedPlayerState is VLCState.Opening or VLCState.Buffering) return;
@@ -3874,7 +3890,8 @@ public partial class MainWindow : Window
             && StreamRecovery.IsStopLikeState(isPlaying,
                 state is VLCState.Stopped or VLCState.Ended or VLCState.Error,
                 state == VLCState.Playing,
-                state == VLCState.NothingSpecial)
+                state == VLCState.NothingSpecial,
+                state == VLCState.Paused)
             && IsLiveStream(_current.Url))
         {
             _stallTicks = 0; _lastMediaTime = -1;

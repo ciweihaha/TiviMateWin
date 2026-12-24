@@ -148,7 +148,20 @@ public static class StreamRecovery
     // v1.4.69：NothingSpecial 同理——流死后状态落回 NothingSpecial 且未播时
     // 三窗同样没有任何分支接得住；开播瞬间可能短暂出现，靠各窗 2 tick
     // 防抖（小窗本版补齐）避开误杀。
+    // v1.4.70：Paused 是最后一个没覆盖的 VLCState——三窗所有有意暂停都置
+    // _isPaused（主窗口含新窗口暂停、小窗暂停键；独立窗口根本没有暂停），
+    // 看门狗入口已排除 _isPaused/小窗效果，所以走到这里的 Paused 只可能是
+    // 非用户暂停（音频设备切换/流不连续时 libvlc 自行落入 Paused），旧逻辑
+    // 三窗都直接 return，画面冻住永不恢复。纳入停播判定，2 tick 防抖照旧。
     public static bool IsStopLikeState(bool isPlaying, bool stoppedEndedError,
-        bool statePlaying, bool nothingSpecial = false)
-        => !isPlaying && (stoppedEndedError || statePlaying || nothingSpecial);
+        bool statePlaying, bool nothingSpecial = false, bool paused = false)
+        => !isPlaying && (stoppedEndedError || statePlaying || nothingSpecial || paused);
+
+    /// <summary>退避重播任务到期时能否清排队标志（v1.4.70）：小窗/独立窗口
+    /// 手动播放会重置排队标志并递增播放代号，之后新错误可再排一次退避；
+    /// 旧任务到期无条件清标志会把新排队的标志清掉，看门狗/EndReached 抢先
+    /// 立即重播、错误还能再排第二次，烧重试上限（主窗口 v1.4.66 已按 URL
+    /// 修同款，小窗/独立窗口漏了）。代号没变（标志还是自己的）才清。</summary>
+    public static bool ShouldClearRetryPending(int taskGeneration, int currentGeneration)
+        => taskGeneration == currentGeneration;
 }

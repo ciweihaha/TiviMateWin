@@ -114,7 +114,10 @@ public partial class ChannelWindow : Window
     private async Task ChannelErrorRetryAsync(ChannelItem ch, int generation, int delaySeconds)
     {
         await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
-        _errorRetryPending = false;
+        // v1.4.70：只清自己排队的标志——手动播放后新错误已排了自己的退避时，
+        // 旧任务到期不能把新标志清掉（见 StreamRecovery.ShouldClearRetryPending）。
+        if (StreamRecovery.ShouldClearRetryPending(generation, _playGeneration))
+            _errorRetryPending = false;
         if (_closing || generation != _playGeneration) return; // 用户已手动重播/换台
         if (_channel?.Url != ch.Url) return;
         // v1.4.68：到期判定读缓存不碰播放器；真恢复（缓存新鲜+状态 Playing）才取消，
@@ -233,7 +236,8 @@ public partial class ChannelWindow : Window
             else if (StreamRecovery.IsStopLikeState(_cachedIsPlaying,
                 state is VLCState.Stopped or VLCState.Ended or VLCState.Error,
                 state == VLCState.Playing,
-                state == VLCState.NothingSpecial))
+                state == VLCState.NothingSpecial,
+                state == VLCState.Paused))
             {
                 _bufferingTicks = 0;
                 if (++_stopTicks >= 2)

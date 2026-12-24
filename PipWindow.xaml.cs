@@ -393,7 +393,10 @@ public partial class PipWindow : Window
     private async Task PipErrorRetryAsync(ChannelItem ch, int generation, int delaySeconds)
     {
         await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
-        _pipErrorRetryPending = false;
+        // v1.4.70：只清自己排队的标志——手动播放后新错误已排了自己的退避时，
+        // 旧任务到期不能把新标志清掉（见 StreamRecovery.ShouldClearRetryPending）。
+        if (StreamRecovery.ShouldClearRetryPending(generation, _pipPlayGeneration))
+            _pipErrorRetryPending = false;
         if (_closing || _isPaused || _stopped) return;
         if (generation != _pipPlayGeneration) return; // 用户已手动重播/换台，不顶掉
         if (_currentChannel?.Url != ch.Url) return; // 用户已换台
@@ -479,7 +482,8 @@ public partial class PipWindow : Window
             if (StreamRecovery.IsStopLikeState(_cachedIsPlaying,
                     _cachedState is VLCState.Stopped or VLCState.Ended or VLCState.Error,
                     _cachedState == VLCState.Playing,
-                    _cachedState == VLCState.NothingSpecial)
+                    _cachedState == VLCState.NothingSpecial,
+                    _cachedState == VLCState.Paused)
                 && MainWindow.IsLiveStream(_currentChannel.Url))
             {
                 // v1.4.69：连续 2 tick（约 8 秒）仍停才重播，与主窗口/独立窗口
