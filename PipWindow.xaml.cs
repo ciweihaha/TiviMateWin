@@ -505,6 +505,7 @@ public partial class PipWindow : Window
             if ((_cachedState == VLCState.Buffering || _cachedState == VLCState.Opening)
                 && MainWindow.IsLiveStream(_currentChannel.Url))
             {
+                _pipStopTicks = 0; // v1.4.71：缓冲中不是停播，停播 2 tick 防抖重新计（主窗口/独立窗口同款）
                 _pipPlayingTicks = 0; // 缓冲中不算播稳（v1.4.67）
                 var bt = _cachedIsPlaying ? _cachedTime : -1;
                 if (!StreamRecovery.BufferingTickCounts(bt, _pipLastTime))
@@ -549,7 +550,10 @@ public partial class PipWindow : Window
             if (t == _pipLastTime)
             {
                 _pipPlayingTicks = 0; // 位置冻结不算播稳
-                if (++_pipStallTicks >= 2)
+                // v1.4.71：位置停滞重播只对直播（主窗口同款）；非直播冻结等它自己恢复。
+                if (!StreamRecovery.ShouldCountPositionStall(MainWindow.IsLiveStream(_currentChannel.Url)))
+                    _pipStallTicks = 0;
+                else if (++_pipStallTicks >= 2)
                 {
                     _pipStallTicks = 0;
                     ReplayFromWatchdog("stall detected");

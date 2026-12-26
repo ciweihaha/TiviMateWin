@@ -13,7 +13,7 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" />
     <!-- 听写器用 Whisper.net 核心包即可编译，测试不建真工厂、不加载原生运行时；
          翻译已改走免费接口（v1.4.33 重构），本地大模型与 LLamaSharp 已删掉。 -->
-    <PackageReference Include="Whisper.net" Version="1.9.1" />
+    <PackageReference Include="Whisper.net" Version="1.9.6" />
   </ItemGroup>
 
   <!-- 只链接纯逻辑文件，不引用 WPF 主工程（Linux 上编不了 WPF）；托盘状态机无 UI 依赖 -->

@@ -164,4 +164,10 @@ public static class StreamRecovery
     /// 修同款，小窗/独立窗口漏了）。代号没变（标志还是自己的）才清。</summary>
     public static bool ShouldClearRetryPending(int taskGeneration, int currentGeneration)
         => taskGeneration == currentGeneration;
+
+    /// <summary>位置冻结是否该计停滞重播（v1.4.71）：只有直播流才重播——
+    /// 主窗口/小窗位置停滞分支此前没查直播（独立窗口有查），点播/本地文件
+    /// 缓冲冻住 8 秒就被从头重播、进度丢失还烧重试上限；非直播位置冻结
+    /// 只清停滞计数等它自己恢复，位置前进的播稳清零照走。</summary>
+    public static bool ShouldCountPositionStall(bool isLive) => isLive;
 }

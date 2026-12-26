@@ -356,6 +356,7 @@ public static class SelfTest
             lines.Add(StreamRecovery.IsStopLikeState(false, false, false, true) && !StreamRecovery.IsStopLikeState(true, false, false, true) ? "PASS 停播判定-NothingSpecial未播算停播" : "FAIL 停播判定-NothingSpecial未播算停播");
             lines.Add(StreamRecovery.IsStopLikeState(false, false, false, false, true) && !StreamRecovery.IsStopLikeState(true, false, false, false, true) ? "PASS 停播判定-Paused未播算停播" : "FAIL 停播判定-Paused未播算停播");
             lines.Add(StreamRecovery.ShouldClearRetryPending(3, 3) && !StreamRecovery.ShouldClearRetryPending(3, 4) ? "PASS 退避标志-只清自己代号" : "FAIL 退避标志-只清自己代号");
+            lines.Add(StreamRecovery.ShouldCountPositionStall(true) && !StreamRecovery.ShouldCountPositionStall(false) ? "PASS 位置停滞-只直播重播非直播不重播" : "FAIL 位置停滞-只直播重播非直播不重播");
             lines.Add(HlsSegmentProbe.TryGetFirstSegmentUrl("#EXTM3U\n#EXTINF:5,\nhttps://x/y.ts\n", "https://h/p.m3u8", out var segA) && segA == "https://x/y.ts"
                 ? "PASS 分片探针-取首个分片" : "FAIL 分片探针-取首个分片");
             lines.Add(HlsSegmentProbe.TryGetFirstSegmentUrl("#EXTM3U\n#EXTINF:5,\nseg-1.ts\n", "https://h/dir/p.m3u8", out var segB) && segB == "https://h/dir/seg-1.ts"

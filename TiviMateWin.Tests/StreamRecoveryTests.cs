@@ -495,4 +495,12 @@ public class StreamRecoveryTests
         Assert.True(StreamRecovery.ShouldClearRetryPending(3, 3));
         Assert.False(StreamRecovery.ShouldClearRetryPending(3, 4));
     }
+
+    [Fact]
+    public void ShouldCountPositionStall_OnlyLive()
+    {
+        // v1.4.71：主窗口/小窗位置停滞此前没查直播，点播/本地文件冻 8 秒被从头重播
+        Assert.True(StreamRecovery.ShouldCountPositionStall(isLive: true));
+        Assert.False(StreamRecovery.ShouldCountPositionStall(isLive: false));
+    }
 }

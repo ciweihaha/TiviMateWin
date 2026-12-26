@@ -3853,6 +3853,7 @@ public partial class MainWindow : Window
                 _current != null && IsLiveStream(_current.Url),
                 state == VLCState.Buffering || state == VLCState.Opening))
         {
+            _stopTicks = 0; // v1.4.71：缓冲中（含位置前进）不是停播，停播 2 tick 防抖重新计（独立窗口同款；旧逻辑旧计数残留，下一个停播 tick 就误触发重连）
             var bt = _cachedPlayerTime;
             if (!StreamRecovery.BufferingTickCounts(bt, _lastMediaTime))
             {
@@ -3964,7 +3965,13 @@ public partial class MainWindow : Window
 
         if (t == _lastMediaTime)
         {
-            if (++_stallTicks >= 2)
+            // v1.4.71：位置停滞重播只对直播（见 StreamRecovery.ShouldCountPositionStall）；
+            // 非直播冻结不清失败链也不重播，等它自己恢复。
+            if (!StreamRecovery.ShouldCountPositionStall(_current != null && IsLiveStream(_current.Url)))
+            {
+                _stallTicks = 0;
+            }
+            else if (++_stallTicks >= 2)
             {
                 _stallTicks = 0;
                 if (_current is null) return;
