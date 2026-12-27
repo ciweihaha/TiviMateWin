@@ -9,10 +9,11 @@ namespace TiviMateWin.Services;
 /// </summary>
 public static class PlaybackHotkeys
 {
-    /// <summary>空格键是否应切换暂停/继续。</summary>
-    public static bool ShouldTogglePauseOnSpace(bool hasPlayer, bool focusIsTextInput)
+    /// <summary>空格键是否应切换暂停/继续。v1.4.72：带修饰键（Ctrl/Shift/Alt+空格）
+    /// 不是暂停快捷键——旧判定不看修饰键，Ctrl+空格（输入法切换等系统组合）会误暂停。</summary>
+    public static bool ShouldTogglePauseOnSpace(bool hasPlayer, bool focusIsTextInput, bool hasModifiers = false)
     {
-        if (!hasPlayer) return false;
+        if (!hasPlayer || hasModifiers) return false;
         return !focusIsTextInput;
     }
 

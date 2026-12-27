@@ -28,6 +28,14 @@ public class PlaybackHotkeysTests
     }
 
     [Fact]
+    public void Space_WithModifiers_DoesNotToggle()
+    {
+        // v1.4.72：Ctrl/Shift/Alt+空格不是暂停快捷键（输入法切换等系统组合不误暂停）。
+        Assert.False(PlaybackHotkeys.ShouldTogglePauseOnSpace(true, false, hasModifiers: true));
+        Assert.True(PlaybackHotkeys.ShouldTogglePauseOnSpace(true, false, hasModifiers: false));
+    }
+
+    [Fact]
     public void TogglePaused_FlipsState()
     {
         Assert.True(PlaybackHotkeys.TogglePaused(false));

@@ -269,6 +269,15 @@ public partial class PipWindow : Window
     /// <summary>真正启动一次播放（建 Media 并 Play）；开播检查的兜底重播也走这里，但不重设检查定时器。</summary>
     private void StartPlayback(ChannelItem ch)
     {
+        // v1.4.72：看门狗计数随每次新 Media 清零——自动重播（看门狗/出错退避/
+        // EndReached）直走这里、不经 Play 的清零，残留的停播/缓冲/停滞计数会让
+        // 新流开播瞬间凑满防抖误重播、烧 2 次重试上限（独立窗口 Play 同口径；
+        // 重试计数与上次重播时刻不在此清，触顶降频照常管住）。
+        _pipLastTime = -1;
+        _pipStallTicks = 0;
+        _pipStopTicks = 0;
+        _pipBufferingTicks = 0;
+        _pipPlayingTicks = 0;
         // v1.4.68：新 Media 起读缓存重新记——代号作废旧读，读时刻给 12 秒宽限
         // （首读若阻塞超 12 秒，看门狗按读卡死判重播，与主窗口同口径）。
         _readGeneration++;

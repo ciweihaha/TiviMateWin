@@ -1307,6 +1307,12 @@ public partial class MainWindow : Window
         _lastMediaTime = -1;                  // 停滞看门狗重新计位
         _stallTicks = 0;
         _bufferingTicks = 0;
+        // v1.4.72：停播 2 tick 防抖与播稳计时也随新播放清零（小窗/独立窗口 Play
+        // 都有、主窗口此前漏了）——上一台残留 _stopTicks=1 时，新台开播瞬间状态
+        // 落在 NothingSpecial/Stopped 的第一 tick 就凑满 2 误触发重连、烧重连计数；
+        // _lastPlayingAt 残留上一台的时刻，新台位置一前进就可能按旧时长误清失败链。
+        _stopTicks = 0;
+        _lastPlayingAt = DateTime.MinValue;
         // v1.4.69：新播放重置后台读缓存并给 12 秒宽限（小窗/独立窗口已有、
         // 主窗口此前漏了）——旧逻辑重播后缓存仍是上一路流的过期状态，看门狗
         // 下一 tick 就按读卡死再排一次重连，烧重连计数、顶掉刚起的新播放。
@@ -3395,12 +3401,14 @@ public partial class MainWindow : Window
             case Key.Escape when _fullscreen:
                 ToggleFullscreen();
                 return true;
-            case Key.OemPlus:
-            case Key.Add:
+            // v1.4.72：音量键只认无修饰或 Shift（主键盘 + 本身要 Shift+=）——
+            // Ctrl+= / Ctrl+- 等组合不再误调音量。
+            case Key.OemPlus when Keyboard.Modifiers is ModifierKeys.None or ModifierKeys.Shift:
+            case Key.Add when Keyboard.Modifiers is ModifierKeys.None or ModifierKeys.Shift:
                 AdjustVolume(5);
                 return true;
-            case Key.OemMinus:
-            case Key.Subtract:
+            case Key.OemMinus when Keyboard.Modifiers is ModifierKeys.None or ModifierKeys.Shift:
+            case Key.Subtract when Keyboard.Modifiers is ModifierKeys.None or ModifierKeys.Shift:
                 AdjustVolume(-5);
                 return true;
             case Key.Up when Keyboard.Modifiers == ModifierKeys.Control:
@@ -3409,11 +3417,13 @@ public partial class MainWindow : Window
             case Key.Down when Keyboard.Modifiers == ModifierKeys.Control:
                 AdjustVolume(-5);
                 return true;
-            case Key.Enter when ChannelList.SelectedItem is ChannelItem ch:
+            case Key.Enter when Keyboard.Modifiers == ModifierKeys.None
+                && ChannelList.SelectedItem is ChannelItem ch:
                 PlayOnEnter(ch);   // v1.4.44：已在播不重播，暂停只恢复（见 PlayOnEnter）
                 return true;
             case Key.Space when PlaybackHotkeys.ShouldTogglePauseOnSpace(
-                _player != null, Keyboard.FocusedElement is TextBox or MenuItem or ComboBox):
+                _player != null, Keyboard.FocusedElement is TextBox or MenuItem or ComboBox,
+                Keyboard.Modifiers != ModifierKeys.None):
                 // v1.4.34：空格暂停/继续（直播/点播都走同一条 LibVLC Pause/Play）；
                 // 焦点在搜索框/下拉框/菜单里时空格是打字，不抢（见 PlaybackHotkeys）。
                 TogglePlayPause();

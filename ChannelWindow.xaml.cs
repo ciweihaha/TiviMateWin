@@ -201,7 +201,12 @@ public partial class ChannelWindow : Window
                 if (t > 0 && t == _lastTime)
                 {
                     _playingTicks = 0; // 位置冻结不算播稳
-                    if (++_stallTicks >= 2 && MainWindow.IsLiveStream(_channel.Url))
+                    // v1.4.72：非直播位置冻结不清零旧计数（主窗口/小窗 v1.4.71 同款
+                    // ShouldCountPositionStall）——旧逻辑非直播也一直 ++，计数无界
+                    // 增长且与直播口径不一致；非直播只清计数等它自己恢复。
+                    if (!StreamRecovery.ShouldCountPositionStall(MainWindow.IsLiveStream(_channel.Url)))
+                        _stallTicks = 0;
+                    else if (++_stallTicks >= 2)
                     {
                         _stallTicks = 0;
                         _lastTime = -1;
