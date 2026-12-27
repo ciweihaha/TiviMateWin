@@ -469,8 +469,15 @@ public partial class PipWindow : Window
     {
         if (_closing || _isPaused || _stopped || _currentChannel == null)
         {
+            // v1.4.73：暂停/停止期间防抖计数全清（主窗口同口径）——旧逻辑只清
+            // 停滞计数，残留 _pipStopTicks=1/_pipBufferingTicks=4 在恢复后第一个
+            // 停播/缓冲 tick 就凑满误重播、烧 2 次重试上限；播稳计数残留还会
+            // 把暂停前的在播时长算进恢复后的播稳清零、误清失败链。
             _pipStallTicks = 0;
             _pipLastTime = -1;
+            _pipStopTicks = 0;
+            _pipBufferingTicks = 0;
+            _pipPlayingTicks = 0;
             return;
         }
         try
@@ -590,6 +597,15 @@ public partial class PipWindow : Window
     public void TogglePlayPause()
     {
         if (_closing) return;
+        // v1.4.73：暂停/恢复都清看门狗防抖计数（短暂停不足一个 tick 时看门狗
+        // 没机会清，见 OnPipStallTick）；恢复时缓冲百分比时刻刷新给宽限。
+        _pipStallTicks = 0;
+        _pipLastTime = -1;
+        _pipStopTicks = 0;
+        _pipBufferingTicks = 0;
+        _pipPlayingTicks = 0;
+        if (_lastBufferPercent is >= 0 and < 100)
+            _lastBufferPercentChangedAtUtc = DateTime.UtcNow;
         try
         {
             if (_stopped)

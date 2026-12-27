@@ -17,6 +17,11 @@ public static class PlaybackHotkeys
         return !focusIsTextInput;
     }
 
+    /// <summary>F11/Esc 全屏键是否应接管（v1.4.73）：只认无修饰键——旧判定不看
+    /// 修饰键，Ctrl/Alt+F11、Shift/Ctrl+Esc 等组合会误切/误退全屏（v1.4.72
+    /// 修空格/回车/音量键时漏了这两个）。</summary>
+    public static bool ShouldHandleFullscreenKey(bool hasModifiers) => !hasModifiers;
+
     /// <summary>暂停状态切换：暂停→播放，播放→暂停。</summary>
     public static bool TogglePaused(bool isPaused) => !isPaused;
 

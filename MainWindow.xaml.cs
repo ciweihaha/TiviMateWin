@@ -1495,6 +1495,16 @@ public partial class MainWindow : Window
         {
             _player.Play();
             _isPaused = false;
+            // v1.4.73：恢复播放清看门狗防抖计数——短暂停（不足一个 4 秒 tick）
+            // 期间看门狗没机会清，暂停前残留 _stopTicks=1/_bufferingTicks=4 时，
+            // 恢复后第一个停播/缓冲 tick 就凑满误重连、烧重连计数；缓冲百分比
+            // 变化时刻也刷新给 20 秒宽限（暂停期间百分比冻住不算卡死）。
+            _stopTicks = 0;
+            _bufferingTicks = 0;
+            _stallTicks = 0;
+            _lastMediaTime = -1;
+            if (_lastBufferPercent is >= 0 and < 100)
+                _lastBufferPercentChangedAtUtc = DateTime.UtcNow;
             BtnPlayPause.Content = "⏸";
             FsPlayPause.Content = "⏸";
             PlayState.Text = "播放中";
@@ -3154,6 +3164,9 @@ public partial class MainWindow : Window
     /// 搜"凤凰"回车却播了"凤凰中文"以外的第一条就是这么来的。</summary>
     private void SearchBox_KeyDown(object sender, KeyEventArgs e)
     {
+        // v1.4.73：只认无修饰键——Ctrl+回车/Ctrl+↑↓/Shift+Esc 等组合是文本
+        // 编辑/系统操作，旧判定不看修饰键会误播选中台、误清搜索、误移选中。
+        if (Keyboard.Modifiers != ModifierKeys.None) return;
         if (e.Key == Key.Escape)
         {
             SearchBox.Text = "";
@@ -3385,7 +3398,7 @@ public partial class MainWindow : Window
                 SearchBox.Focus();
                 SearchBox.SelectAll();
                 return true;
-            case Key.F11:
+            case Key.F11 when PlaybackHotkeys.ShouldHandleFullscreenKey(Keyboard.Modifiers != ModifierKeys.None):
             case Key.F when Keyboard.Modifiers == ModifierKeys.None:
                 // 小窗在前台时全屏的是小窗本身：主窗口播停了、画面已断开，全屏主窗口只会看到黑屏
                 if (_pipWindow != null && _pipWindow.IsActive && !_fullscreen)
@@ -3395,10 +3408,11 @@ public partial class MainWindow : Window
                 }
                 ToggleFullscreen();
                 return true;
-            case Key.Escape when _pipWindow is { } pipEsc && pipEsc.IsPipFullscreen:
+            case Key.Escape when Keyboard.Modifiers == ModifierKeys.None
+                && _pipWindow is { } pipEsc && pipEsc.IsPipFullscreen:
                 pipEsc.TogglePipFullscreen();
                 return true;
-            case Key.Escape when _fullscreen:
+            case Key.Escape when Keyboard.Modifiers == ModifierKeys.None && _fullscreen:
                 ToggleFullscreen();
                 return true;
             // v1.4.72：音量键只认无修饰或 Shift（主键盘 + 本身要 Shift+=）——

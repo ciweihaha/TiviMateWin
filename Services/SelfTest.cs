@@ -358,6 +358,7 @@ public static class SelfTest
             lines.Add(StreamRecovery.ShouldClearRetryPending(3, 3) && !StreamRecovery.ShouldClearRetryPending(3, 4) ? "PASS 退避标志-只清自己代号" : "FAIL 退避标志-只清自己代号");
             lines.Add(StreamRecovery.ShouldCountPositionStall(true) && !StreamRecovery.ShouldCountPositionStall(false) ? "PASS 位置停滞-只直播重播非直播不重播" : "FAIL 位置停滞-只直播重播非直播不重播");
             lines.Add(PlaybackHotkeys.ShouldTogglePauseOnSpace(true, false) && !PlaybackHotkeys.ShouldTogglePauseOnSpace(true, false, true) ? "PASS 空格暂停-带修饰键不误暂停" : "FAIL 空格暂停-带修饰键不误暂停");
+            lines.Add(PlaybackHotkeys.ShouldHandleFullscreenKey(false) && !PlaybackHotkeys.ShouldHandleFullscreenKey(true) ? "PASS 全屏键-带修饰键不误触发" : "FAIL 全屏键-带修饰键不误触发");
             lines.Add(HlsSegmentProbe.TryGetFirstSegmentUrl("#EXTM3U\n#EXTINF:5,\nhttps://x/y.ts\n", "https://h/p.m3u8", out var segA) && segA == "https://x/y.ts"
                 ? "PASS 分片探针-取首个分片" : "FAIL 分片探针-取首个分片");
             lines.Add(HlsSegmentProbe.TryGetFirstSegmentUrl("#EXTM3U\n#EXTINF:5,\nseg-1.ts\n", "https://h/dir/p.m3u8", out var segB) && segB == "https://h/dir/seg-1.ts"

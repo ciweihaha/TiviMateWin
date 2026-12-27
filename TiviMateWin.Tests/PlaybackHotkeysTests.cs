@@ -120,6 +120,14 @@ public class PlaybackHotkeysTests
     }
 
     [Fact]
+    public void FullscreenKey_WithModifiers_DoesNotHandle()
+    {
+        // v1.4.73：Ctrl/Alt+F11、Shift/Ctrl+Esc 不是全屏快捷键，不误切/误退全屏。
+        Assert.True(PlaybackHotkeys.ShouldHandleFullscreenKey(hasModifiers: false));
+        Assert.False(PlaybackHotkeys.ShouldHandleFullscreenKey(hasModifiers: true));
+    }
+
+    [Fact]
     public void SyncSelection_NotInView_DoesNotSync()
     {
         // 网盘文件等不在列表里的台：不同步，不清空列表选中。
