@@ -170,4 +170,12 @@ public static class StreamRecovery
     /// 缓冲冻住 8 秒就被从头重播、进度丢失还烧重试上限；非直播位置冻结
     /// 只清停滞计数等它自己恢复，位置前进的播稳清零照走。</summary>
     public static bool ShouldCountPositionStall(bool isLive) => isLive;
+
+    /// <summary>暂停恢复时是否刷新缓冲百分比变化时刻给宽限（v1.4.74）：
+    /// 百分比停在 0–99 说明暂停前还在缓冲，暂停期间百分比冻住不算卡死，
+    /// 恢复时刷新时刻给满 20 秒宽限，否则 Time 恒 0 的流恢复后第一个
+    /// 看门狗 tick 就按暂停时长误判卡死重连。百分比未知（-1）或已到
+    /// 100 不用刷新（恒 0 停滞判定本来就不接这两种）。</summary>
+    public static bool ShouldRefreshBufferGrace(float bufferPercent)
+        => bufferPercent >= 0 && bufferPercent < 100;
 }

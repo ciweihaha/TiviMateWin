@@ -604,7 +604,7 @@ public partial class PipWindow : Window
         _pipStopTicks = 0;
         _pipBufferingTicks = 0;
         _pipPlayingTicks = 0;
-        if (_lastBufferPercent is >= 0 and < 100)
+        if (StreamRecovery.ShouldRefreshBufferGrace(_lastBufferPercent))
             _lastBufferPercentChangedAtUtc = DateTime.UtcNow;
         try
         {

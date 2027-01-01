@@ -503,4 +503,16 @@ public class StreamRecoveryTests
         Assert.True(StreamRecovery.ShouldCountPositionStall(isLive: true));
         Assert.False(StreamRecovery.ShouldCountPositionStall(isLive: false));
     }
+
+    [Fact]
+    public void ShouldRefreshBufferGrace_OnlyMidBuffering()
+    {
+        // v1.4.74：新窗口关闭自动恢复漏了 v1.4.73 的清计数+缓冲宽限；
+        // 百分比停在 0–99 才刷新时刻给宽限，未知/已满不用。
+        Assert.True(StreamRecovery.ShouldRefreshBufferGrace(0f));
+        Assert.True(StreamRecovery.ShouldRefreshBufferGrace(40f));
+        Assert.True(StreamRecovery.ShouldRefreshBufferGrace(99.9f));
+        Assert.False(StreamRecovery.ShouldRefreshBufferGrace(-1f));
+        Assert.False(StreamRecovery.ShouldRefreshBufferGrace(100f));
+    }
 }

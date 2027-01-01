@@ -1465,6 +1465,23 @@ public partial class MainWindow : Window
 
     private void BtnPlayPause_Click(object sender, RoutedEventArgs e) => TogglePlayPause();
 
+    /// <summary>暂停恢复后清看门狗防抖计数（v1.4.73 手动恢复、v1.4.74 补新窗口
+    /// 关闭自动恢复共用）：暂停期间看门狗被 _isPaused 排除、没机会清，暂停前
+    /// 残留 _stopTicks=1/_bufferingTicks=4 时恢复后第一个停播/缓冲 tick 就
+    /// 凑满误重连、烧重连计数；缓冲百分比变化时刻刷新给 20 秒宽限（暂停
+    /// 期间百分比冻住不算卡死，Time 恒 0 的流不误判）；播稳计时清零，
+    /// 暂停时长不算播稳（恢复后 Playing 事件会重新记时刻）。</summary>
+    private void ResetWatchdogAfterResume()
+    {
+        _stopTicks = 0;
+        _bufferingTicks = 0;
+        _stallTicks = 0;
+        _lastMediaTime = -1;
+        _lastPlayingAt = DateTime.MinValue;
+        if (StreamRecovery.ShouldRefreshBufferGrace(_lastBufferPercent))
+            _lastBufferPercentChangedAtUtc = DateTime.UtcNow;
+    }
+
     /// <summary>播放/暂停切换</summary>
     private void TogglePlayPause()
     {
@@ -1495,16 +1512,7 @@ public partial class MainWindow : Window
         {
             _player.Play();
             _isPaused = false;
-            // v1.4.73：恢复播放清看门狗防抖计数——短暂停（不足一个 4 秒 tick）
-            // 期间看门狗没机会清，暂停前残留 _stopTicks=1/_bufferingTicks=4 时，
-            // 恢复后第一个停播/缓冲 tick 就凑满误重连、烧重连计数；缓冲百分比
-            // 变化时刻也刷新给 20 秒宽限（暂停期间百分比冻住不算卡死）。
-            _stopTicks = 0;
-            _bufferingTicks = 0;
-            _stallTicks = 0;
-            _lastMediaTime = -1;
-            if (_lastBufferPercent is >= 0 and < 100)
-                _lastBufferPercentChangedAtUtc = DateTime.UtcNow;
+            ResetWatchdogAfterResume(); // v1.4.73/v1.4.74：清防抖计数+缓冲宽限
             BtnPlayPause.Content = "⏸";
             FsPlayPause.Content = "⏸";
             PlayState.Text = "播放中";
@@ -2373,6 +2381,10 @@ public partial class MainWindow : Window
         if (_player is null || _current is null) return;
         _player.Play();
         _isPaused = false;
+        // v1.4.74：自动恢复与手动恢复同口径清看门狗计数+缓冲宽限——此前
+        // 这条路径漏了 v1.4.73 的修复，新窗口开多久主窗口就暂停多久，
+        // 残留计数/冻住的缓冲百分比在恢复后第一个 tick 就误重连。
+        ResetWatchdogAfterResume();
         BtnPlayPause.Content = "⏸";
         FsPlayPause.Content = "⏸";
         PlayState.Text = "播放中";
